@@ -2,7 +2,7 @@
 # Ports are offset (25xxx) to avoid collisions with sibling projects.
 services:
   db:
-    image: postgres:18
+    image: postgres:19
     environment:
       POSTGRES_USER: counta
       POSTGRES_PASSWORD: counta_dev # local-only credential, never production
