@@ -494,18 +494,20 @@ projects; adjust only with reason, and record the reason (see §10).
 
 ### Context & compaction
 
-- When the operator signals they are near the context limit and about to compact, use
-  `.claude/skills/park-context` rather than improvising a summary. Compaction keeps a paraphrase
-  and discards the transcript, so the park writes only what compaction destroys — intent, rejected
-  alternatives, what was actually verified versus assumed, what was mid-flight when the turn was
-  cut — and never the diff, which is reconstructible.
-- Do not finish work, commit, or push while parking. Parking is triggered by interrupting a live
-  turn, so the tree may hold a partial edit nobody intended; record it as observed and stop.
-- Resuming from a handoff uses `.claude/skills/resume-context`. The handoff is a claim, not a
-  verdict (see Review feedback above) — the session that wrote it is gone and cannot be asked what
-  it meant. Verify its state claims against the repo and report drift before building on them.
-- Durable lessons never live in a handoff. They land in §9 / §6.1, or in the external tracker,
-  before the work merges — handoff files are gitignored local state and get deleted.
+- Parking and resuming use the user-level `park-context` and `resume-context` skills (from
+  grimoire). This repo keeps no copies, because a repo copy would override them.
+- Parking means "write it down, then carry on". When the context fills, bring the handoff up to
+  date and keep working: the harness compacts and the session continues, so never wait for or ask
+  for `/compact`. The park records only what compaction destroys (intent, rejected alternatives,
+  what was actually verified versus assumed, what was mid-flight) and never the diff, which can
+  be rebuilt.
+- After a compaction, a session continues only as far as the operator's quoted words reach.
+  Merges, production changes and deletions still need a go-ahead that names them.
+- A handoff is a claim, not a verdict (see Review feedback above). Verify its state claims against
+  the repo, and report drift before building on them.
+- Durable lessons never live in a handoff. Handoffs are local working state kept beside the
+  session journal, so lessons land in §9 / §6.1, or in the external tracker, before the work
+  merges.
 
 ## 9. Gotchas & Lessons Learned
 
