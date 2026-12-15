@@ -494,8 +494,14 @@ projects; adjust only with reason, and record the reason (see §10).
 
 ### Context & compaction
 
-- Parking and resuming use the user-level `park-context` and `resume-context` skills (from
-  grimoire). This repo keeps no copies, because a repo copy would override them.
+- Parking and resuming use the user-level `park-context` and `resume-context` skills. They come
+  from grimoire (github.com/abradner/grimoire, under `claude/skills/`), which installs them into
+  `~/.claude/skills/`. This repo keeps no copies, because a repo copy would override them.
+- **Correction (Dec 2026):** this section used to say "do not finish work, commit, or push while
+  parking … record it as observed and stop". That was the wrong shape once the harness learned to
+  compact and carry on (grimoire#62): stopping left the session idle, waiting for a `/compact` that
+  no longer needs asking for. What replaces it is below. The part worth keeping still holds: a
+  partial edit found in the tree is recorded as observed, not quietly finished.
 - Parking means "write it down, then carry on". When the context fills, bring the handoff up to
   date and keep working: the harness compacts and the session continues, so never wait for or ask
   for `/compact`. The park records only what compaction destroys (intent, rejected alternatives,
