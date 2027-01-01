@@ -104,7 +104,7 @@ RSpec.describe "Copy and localisation" do
     # The forecast (#37) renders alongside the plan and is subject to the same
     # rule, so it is scanned whole rather than by keyword.
     flat.select do |key, _|
-      key.include?("plan") || key.include?("doses_left_at_step") || key.start_with?("client.forecast")
+      key.include?("plan") || key.include?("doses_left_at_") || key.start_with?("client.forecast")
     end
   end
 

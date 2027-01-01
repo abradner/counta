@@ -84,12 +84,13 @@ leaving an editable-looking control that isn't.
 
 The dose screen leads with **clicks**, the thing you do to the pen, with the
 derived milligrams underneath. This pen is `progress`-style, so the copy says
-the window shows no number rather than implying a reading it can't give.
+the window shows no number rather than implying a reading it can't give. It
+opens at the last dose logged on this pen, and the doses tile names the amount
+it is counting.
 
 With a plan, the dial opens already set to the plan's next dose, a caption
-under the readout says which step that is, and "doses left" becomes doses left
-*at this amount* — the tile names the amount, because counta stops forecasting
-at a step boundary rather than guessing what the next strength's pen holds.
+under the readout says which step that is, and the doses tile counts doses at
+the step's amount, because counta stops forecasting at a step boundary rather than guessing what the next strength's pen holds.
 
 Once there's a dose to count forward from, two more lines appear: when the next
 one falls due, and what it will be. The day is the last dose plus the pen's

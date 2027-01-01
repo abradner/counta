@@ -477,7 +477,9 @@ RSpec.describe "Dose plan", type: :system do
 
     expect(page).to have_css("#plan-block", visible: :hidden)
     expect(find("#readout-big")).to have_text("8 clicks")
-    expect(find("#stats .stat:nth-child(2) .k").text).to eq("doses left")
+    # The dialled amount, not a plan step: the tile names the size its count is
+    # for on every pen (#39).
+    expect(find("#stats .stat:nth-child(2) .k").text).to eq("doses at 0.26 mg")
     expect(stored_pen["plan"]).to be_nil
   end
 
