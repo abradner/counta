@@ -316,42 +316,45 @@ RSpec.describe "Next-dose forecast", type: :system do
 
   # AGENTS.md §9.6 was learned from browser date arithmetic landing a day out
   # for a non-UTC user, and #37 names a DST case and a UTC+10 case as the
-  # minimum bar. This machine runs Australia/Sydney, so both transitions are
-  # real: DST ends 5 Apr 2026 (a 25-hour day) and starts 4 Oct 2026 (23 hours).
+  # minimum bar. Pinned to Australia/Sydney rather than left to the machine, so
+  # both transitions are real wherever this runs: DST ends 5 Apr 2026 (a
+  # 25-hour day) and starts 4 Oct 2026 (23 hours).
   describe "date arithmetic" do
     before do
+      cdp("Emulation.setTimezoneOverride", timezoneId: "Australia/Sydney")
       select WEGOVY_F, from: "f-product"
       save_pen(batch: "DST", expiry: "2027-06")
     end
 
-    def add(iso, days)
-      page.evaluate_script("window.countaTest.planAddDays(arguments[0], arguments[1])", iso, days)
+    def next_dose(iso, freq_days, time: "09:00")
+      page.evaluate_script(
+        "window.countaTest.nextDose(arguments[0], arguments[1], arguments[2])", iso, time, freq_days
+      )
     end
 
-    it "lands on the right calendar day across both transitions" do
-      expect(add("2026-04-01", 7)).to eq("2026-04-08") # through the 25-hour day
-      expect(add("2026-10-01", 7)).to eq("2026-10-08") # through the 23-hour day
-      expect(add("2026-10-03", 1)).to eq("2026-10-04") # onto the short day itself
-      expect(add("2026-04-04", 1)).to eq("2026-04-05")
+    it "lands on the right calendar day, at the same time of day, across both transitions" do
+      expect(next_dose("2026-04-01", 7)).to eq("2026-04-08 09:00") # through the 25-hour day
+      expect(next_dose("2026-10-01", 7)).to eq("2026-10-08 09:00") # through the 23-hour day
+      expect(next_dose("2026-10-03", 1)).to eq("2026-10-04 09:00") # onto the short day itself
+      expect(next_dose("2026-04-04", 1)).to eq("2026-04-05 09:00")
+      # The hours either side of midnight are where an hour's error moves the day.
+      expect(next_dose("2026-10-01", 7, time: "23:30")).to eq("2026-10-08 23:30")
+      expect(next_dose("2026-04-01", 7, time: "00:00")).to eq("2026-04-08 00:00")
     end
 
     it "rolls over months and years" do
       # Plain correctness cover, and labelled as such: unlike the transitions
       # above there is no way to break these without breaking those too, so
       # they are regression value rather than a proof of any one mechanism.
-      expect(add("2026-12-31", 7)).to eq("2027-01-07")
-      expect(add("2026-02-27", 1)).to eq("2026-02-28")
-      expect(add("2026-02-28", 1)).to eq("2026-03-01") # 2026 is not a leap year
+      expect(next_dose("2026-12-31", 7)).to eq("2027-01-07 09:00")
+      expect(next_dose("2026-02-27", 1)).to eq("2026-02-28 09:00")
+      expect(next_dose("2026-02-28", 1)).to eq("2026-03-01 09:00") # 2026 is not a leap year
     end
 
     it "never converts a date through an instant" do
-      # §9.6's defect was an instant being reinterpreted in another zone. This
-      # machine runs UTC+10/+11, so a date routed through toISOString from a
-      # local evening reports a day early — the forecast avoids that class by
-      # never holding an instant at all: the anchor is a stored date string,
-      # addDays returns a date string, and the datetime attribute carries it
-      # through verbatim. This pins the last link, which is the only one a
-      # renderer could quietly break.
+      # §9.6's defect was an instant being reinterpreted in another zone. At
+      # UTC+10/+11 a date routed through toISOString reports a day early, so
+      # the forecast is built and read back through local fields only.
       dosed = browser_today - 1
       dose_on(dosed, 8)
       reopen
@@ -363,10 +366,36 @@ RSpec.describe "Next-dose forecast", type: :system do
       expect(due.text).to include((dosed + 7).strftime("%-d"))
     end
 
-    it "rounds a fractional cadence the same way the calendar export does" do
-      # Twice weekly is 3.5 days; the export anchors with the same rounding, so
-      # the two surfaces name the same day instead of drifting half a day apart.
-      expect(add("2026-05-01", 3.5)).to eq("2026-05-05")
+    # This used to expect the 5th: 3.5 days rounded up to 4, to match an export
+    # that rounded too. The export then stepped by 84 hours from there, so every
+    # reminder was half a day late (#56). Neither rounds now.
+    it "keeps the time when the last dose's own date lost that hour" do
+      cdp("Emulation.setTimezoneOverride", timezoneId: "America/Santiago")
+      # Santiago's clocks go from 00:00 to 01:00 on 6 September 2026.
+      expect(next_dose("2026-09-06", 7, time: "00:00")).to eq("2026-09-13 00:00")
+      expect(next_dose("2026-09-06", 3.5, time: "00:00")).to eq("2026-09-09 12:00")
+    end
+
+    # A backdated dose records no time, so the time comes from the dose before
+    # it. Twice a week that is the other half of the cycle.
+    it "carries an earlier dose's time forward on a fractional cadence" do
+      after = ->(time, later) do
+        page.evaluate_script(
+          "window.countaTest.nextDose('2026-06-01', arguments[0], 3.5, arguments[1])", time, later
+        )
+      end
+      expect(after.call("08:00", "2026-06-04")).to eq("2026-06-08 08:00") # Thursday's was 20:00
+      expect(after.call("08:00", "2026-06-08")).to eq("2026-06-11 20:00") # the Monday's was 08:00
+      # Off the rhythm by a day either way, it is still the nearest dose's turn.
+      expect(after.call("08:00", "2026-06-05")).to eq("2026-06-09 08:00")
+      expect(after.call("08:00", "2026-06-03")).to eq("2026-06-07 08:00")
+    end
+
+    it "gives a fractional cadence its half day" do
+      expect(next_dose("2026-05-01", 3.5, time: "08:00")).to eq("2026-05-04 20:00")
+      expect(next_dose("2026-05-01", 3.5, time: "18:00")).to eq("2026-05-05 06:00")
+      # Wall-clock hours, like the calendar's own floating recurrence.
+      expect(next_dose("2026-10-02", 3.5, time: "08:00")).to eq("2026-10-05 20:00")
     end
   end
 end

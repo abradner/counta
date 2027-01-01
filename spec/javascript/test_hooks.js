@@ -10,10 +10,9 @@
 //
 // Note the context is GETTERS, not values: `dek` is null at boot and only set
 // on unlock, so capturing it once would leave every hook holding null forever.
-import { roundToNearestHalfHour } from "dosing_time";
+import { roundToNearestHalfHour, captureDosingTime, nextDoseAt } from "dosing_time";
 import { stepIndexFor, daysBetween, missedDosesSince, planStepError,
-         nextDoseStep, dosesLeftAtStep, reachableSteps, priorDosesFor,
-         addDays } from "plan";
+         nextDoseStep, dosesLeftAtStep, reachableSteps, priorDosesFor } from "plan";
 
 export function install(ctx) {
   const { api, encryptPayload, decryptPayload, buildIcsForExport } = ctx;
@@ -101,16 +100,22 @@ export function install(ctx) {
       return (await decryptPayload(dek(), row.blob)).history;
     },
 
-    // Exact string the ICS download would contain (same code path) — mints
-    // calendarUid / bumps calendarSequence and persists them, exactly like a
-    // real export. `nowMs` (epoch ms), if given, pins the "moment of export"
-    // the dosing-time proxy rounds, so specs can assert exact DTSTART/DTEND
-    // without racing the real clock.
-    icsPreview(nowMs) {
+    // Exactly the string the ICS download would contain (same code path) —
+    // mints calendarUid / bumps calendarSequence and persists them, like a real
+    // export. `nowMs` (epoch ms), if given, pins the "moment of export" the
+    // dosing-time proxy rounds, so specs can assert exact DTSTART/DTEND without
+    // racing the real clock.
+    icsFile(nowMs) {
       // Capybara marshals a missing/nil arg as JS `null`, not `undefined` —
       // treat both as "use the real clock" so buildIcsForExport's own
       // `now = new Date()` default still applies.
       return buildIcsForExport(nowMs == null ? undefined : new Date(nowMs));
+    },
+
+    // The same file with long lines joined back up, which is the first thing
+    // any calendar does with it. For specs about what the file says.
+    async icsPreview(nowMs) {
+      return (await this.icsFile(nowMs))?.replace(/\r\n[ \t]/g, "") ?? null;
     },
 
     // The active pen's plan as stored (issue #21), and the derived number the
@@ -163,7 +168,18 @@ export function install(ctx) {
       };
     },
     planDaysBetween: (fromISO, toISO) => daysBetween(fromISO, toISO),
-    planAddDays: (isoDay, days) => addDays(isoDay, days),
+    // The time stored against a dose recorded at this local wall-clock moment.
+    capturedTime: (hour, minute) => captureDosingTime(new Date(2026, 5, 10, hour, minute)),
+    // When the next dose falls due after one on `isoDay` at `time`, as
+    // "YYYY-MM-DD HH:MM" in the browser's zone. `untimed`, if given, is the date
+    // of a later dose with no time of its own.
+    nextDose(isoDay, time, freqDays, untimed) {
+      const entries = [ { date: isoDay, time }, ...(untimed ? [ { date: untimed } ] : []) ];
+      const at = nextDoseAt(entries, freqDays, new Date());
+      const pad = n => String(n).padStart(2, "0");
+      return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())} ` +
+        `${pad(at.getHours())}:${pad(at.getMinutes())}`;
+    },
     planMissedDoses: (lastISO, todayISO, freqDays) =>
       missedDosesSince(lastISO, todayISO, freqDays),
 

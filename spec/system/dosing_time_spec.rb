@@ -59,6 +59,17 @@ RSpec.describe "Dosing-time proxy: round to nearest half hour", type: :system do
     expect(rounded_parts(2026, 6, 10, 23, 50)).to eq([ 2026, 6, 11, 0, 0 ])
   end
 
+  # Rounding may cross midnight, but what is stored sits beside the dose's own
+  # date. "00:00" there would be the start of that day, so a daily pen dosed at
+  # 23:50 came due again ten minutes later.
+  it "never stores a time that belongs to the next day" do
+    captured = ->(hour, minute) { page.evaluate_script("window.countaTest.capturedTime(#{hour}, #{minute})") }
+
+    expect(captured.call(23, 44)).to eq("23:30")
+    expect(captured.call(23, 50)).to eq("23:30")
+    expect(captured.call(0, 10)).to eq("00:00") # a real midnight dose keeps its time
+  end
+
   it "wraps across a month/year boundary" do
     expect(rounded_parts(2025, 12, 31, 23, 50)).to eq([ 2026, 1, 1, 0, 0 ])
   end

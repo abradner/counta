@@ -9,11 +9,11 @@ import { signup, signIn, addPasskey, recoverWithKit, signOut, deleteAccount } fr
 import { encryptPayload, decryptPayload } from "crypto";
 import { PrfUnsupportedError } from "passkeys";
 import { buildIcs } from "ics";
-import { captureDosingTime, lastDoseTime, dosingTime } from "dosing_time";
+import { captureDosingTime, lastDoseTime, nextDoseAt, seriesStart } from "dosing_time";
 import {
   currentPlan, nextDoseStep, dosesLeftAtStep, missedDoses, lastDoseDate,
   daysBetween, stepUndeliverable, planStepError, clicksForPen, isNewerRevision,
-  reachableSteps, priorDosesFor, addDays, planDoses, penDoseSegments
+  reachableSteps, priorDosesFor, planPens, penDoseSegments
 } from "plan";
 import { t, clicks, tNodes } from "i18n";
 
@@ -995,6 +995,15 @@ function showBack(back) {
 }
 
 /* ============ dose mode (ported) ============ */
+// Repaints everything drawn from the pen without moving the dial. For use after
+// a save, which can bring in changes another device made.
+function refreshDoseScreen() {
+  renderHistory();
+  buildChips();
+  renderDose();
+  buildSwitcher(); // % remaining in the switcher label stays live
+}
+
 function buildChips() {
   const box = $("chips");
   box.innerHTML = "";
@@ -1115,51 +1124,45 @@ function renderPlan(plan, step) {
 // Two facts about the user's own schedule, in calendar language: when the next
 // dose falls due, and what it will be. A display surface over derivations that
 // already exist — the plan's next step (#21) and the pen's dose history — with
-// no arithmetic of its own beyond one call to plan.js#addDays.
+// no arithmetic of its own beyond one call to dosing_time.js#nextDoseAt.
 //
 // The time of day comes from the dosing-time proxy (dosing_time.js#dosingTime):
 // the stored half-hour of the last dose that carries one (history[].time,
 // captured at the "Dose now" press), else the current time rounded — and the
 // copy says plainly when it's the guess. The ICS export calls the same
-// function, so #37's requirement that the calendar and this surface never
-// disagree about dosing time holds because there is one derivation, not two.
-//
-// `lastDose` is scoped to the PLAN when there is one, so it still reads right
-// the day after a pen swap, when the last dose sits on the archived pen.
-// The dose the forecast counts forward from. Plan-scoped when there is a plan,
-// so it still reads right the day after a pen swap, when the last dose sits on
-// the pen that was just archived.
-function forecastAnchorDate(plan) {
-  if (plan) return lastDoseDate(plan, pens);
-  return byDate(pen().history ?? []).at(-1)?.date ?? null;
-}
+// function on the same entries, so #37's requirement that the calendar and this
+// surface never disagree holds because there is one derivation, not two.
 
-// The doses a dosing time may be read from. Plan-scoped when there is a plan,
-// matching the date anchor above: a routine outlives the pen it was observed
-// on, so the day after a pen swap the habit is still known.
-function timeSourceEntries() {
-  const plan = activePlan();
-  return plan ? planDoses(plan, pens) : (pen().history ?? []);
+// The doses the next one is counted forward from. On a plan, those on every pen
+// that carries it, so both the date and the habit survive a pen swap: the day
+// after one, the last dose sits on the pen that was just archived.
+//
+// Doses from before the plan started are included. They don't count towards its
+// steps, but they were taken, and a next dose worked out without them could
+// fall the day after one.
+function scheduleEntries(plan) {
+  return plan ? planPens(pens, plan.id).flatMap(p => p.data.history ?? []) : (pen().history ?? []);
 }
 
 function renderForecast(plan, step) {
   const d = pen();
-  const anchor = forecastAnchorDate(plan);
+  const entries = scheduleEntries(plan);
+  const due = nextDoseAt(entries, d.freqDays, new Date());
 
   // Nothing to forecast from, and nothing to say about that: the history list
   // immediately below already reads "No doses yet", so a second empty state
   // here would be noise rather than help.
-  $("forecast").hidden = !anchor;
-  if (!anchor) return;
+  $("forecast").hidden = !due;
+  if (!due) return;
 
   // Two sources for the time, and the copy says which one it is. An observed
   // time is a fact about this person; the fall-back is a guess from the clock
   // right now, and reads as one.
-  const entries = timeSourceEntries();
   const observed = lastDoseTime(entries);
   $("forecast-due").replaceChildren(...tNodes(
     observed ? "forecast.due_at" : "forecast.due_at_guess",
-    { date: weekdayEl(addDays(anchor, d.freqDays)), time: timeEl24(dosingTime(entries, new Date())) }
+    { date: weekdayEl(isoDate(due)), time: timeEl24(
+      `${String(due.getHours()).padStart(2, "0")}:${String(due.getMinutes()).padStart(2, "0")}`) }
   ));
 
   // The plan owns "how much" while it has something left to say. A finished
@@ -1476,7 +1479,7 @@ async function openAccountPanel() {
 // appears in exactly ONE of them — live or cancelled, never both. A file
 // carrying the same UID twice leaves the client to pick, and most take the last
 // occurrence, which would silently cancel the schedule it just published.
-function icsSeries(d, segments, previousSlots) {
+function icsSeries(d, segments, previousSlots, late) {
   // Built from the CLICKS, never printed straight from the plan — same rule as
   // renderForecast. 0.25 mg on this pen is 8 clicks, which is really 0.26 mg,
   // and a calendar naming the plan's figure would contradict the dial.
@@ -1495,11 +1498,18 @@ function icsSeries(d, segments, previousSlots) {
   const flat = remainingDoses() > 0
     ? [ { slot: "dose", doses: remainingDoses(), summary: summaryFor(doseClicks) } ]
     : [];
-  const events = segments.length
+  let events = segments.length
     ? segments.map(s => ({
       slot: `dose-s${s.stepIndex}`, doses: s.doses, summary: summaryFor(s.clicks)
     }))
     : flat;
+  // A dose whose moment has passed gets a reminder of its own, and the event it
+  // came from carries on from the dose after it (dosing_time.js#seriesStart).
+  if (late && events.length) {
+    const [ first, ...rest ] = events;
+    events = [ { ...first, slot: "dose-late", doses: 1, at: late }, { ...first, doses: first.doses - 1 }, ...rest ]
+      .filter(event => event.doses > 0);
+  }
 
   // Cancel exactly what the LAST export left live and this one doesn't — never
   // every slot the plan could name. Cancelling a UID the calendar has never
@@ -1552,15 +1562,19 @@ async function buildIcsForExport(now = new Date()) {
   // the slots it introduced live. When the merge moves anything the series
   // feeds on, recompute against the merged state and write again. A second
   // conflict is left to persistPen, which fails loudly rather than looping.
-  let series;
+  let series, start;
   for (let attempt = 0; ; attempt++) {
     const before = seriesInputs(d);
     const plan = activePlan();
     const segments = planSegments(plan);
 
+    // The same entries the on-screen forecast counts from.
+    const begins = seriesStart(scheduleEntries(plan), d.freqDays, now);
+    start = begins.start;
+
     if (!d.calendarUid) d.calendarUid = crypto.randomUUID();
     d.calendarSequence = (d.calendarSequence || 0) + 1;
-    series = icsSeries(d, segments, previousSlots);
+    series = icsSeries(d, segments, previousSlots, begins.late);
     d.calendarSlots = series.events.map(e => e.slot);
     try {
       // bumpCalendarSequence: this write's INTENT is to advance the counter,
@@ -1576,14 +1590,14 @@ async function buildIcsForExport(now = new Date()) {
     }
     if (attempt > 0 || seriesInputs(d) === before) break;
   }
-  // The same entries the on-screen forecast reads its time from, so the two
-  // surfaces cannot name different times (#37's one-proxy rule). Plan-scoped
-  // when there is a plan, because a habit outlives the pen it was observed on.
-  return buildIcs(d, activePen.id, series, now, timeSourceEntries());
+  return buildIcs(d, activePen.id, series, start);
 }
 
 async function downloadIcs() {
   const ics = await buildIcsForExport();
+  // Show what the file was made from. Saving it may have brought in another
+  // device's doses, and a guessed time moves with the clock.
+  if (!$("dose-card").hidden) refreshDoseScreen();
   if (!ics) {
     alert(t("errors.nothing_to_schedule"));
     return;
