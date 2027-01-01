@@ -242,13 +242,17 @@
       <button class="btn secondary" id="add-passkey"><%= t('ui.account.add_passkey') %></button>
       <h2 style="margin-top:18px"><%= t('ui.account.recovery_kit') %></h2>
       <p class="hint" id="kit-status"><%= t('ui.account.recovery_kit_status') %></p>
-      <h2 style="margin-top:18px"><%= t('ui.account.danger') %></h2>
-      <button class="btn danger" id="delete-account"><%= t('ui.account.delete') %></button>
-      <div style="margin-top:18px">
+      <div class="account-actions">
         <button class="btn secondary" id="account-back"><%= t('ui.account.back') %></button>
         <button class="btn secondary" id="sign-out"><%= t('ui.account.sign_out') %></button>
       </div>
-      <div id="account-error" class="warn red" role="alert" hidden style="margin-top:10px"></div>
+      <div id="account-error" class="warn red" role="alert" hidden></div>
+      <%# Last, divided off and quiet, so that reaching for the buttons above
+          can't land on it (#57; docs/design-notes.md "Account panel"). %>
+      <div class="danger-zone">
+        <h2><%= t('ui.account.danger') %></h2>
+        <button class="quiet-danger" id="delete-account"><%= t('ui.account.delete') %></button>
+      </div>
     </div>
   </section>
 

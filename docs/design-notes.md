@@ -60,6 +60,11 @@ Feature tracking lives in [GitHub issues](https://github.com/abradner/counta/iss
 
 Added 2026-08-09 with the dose plan (#21): **no multi-injection dosing.** The AU product information's top Wegovy maintenance dose is 7.2 mg given as *three separate 2.4 mg injections*. That is not a dial position — it is a procedure, 222 clicks against a 74-click dial, and modelling it means counta reasoning about how many injections make a dose. We're a click counter, not a medical practitioner. The shipped preset stops at 2.4 mg, and a plan step is one dial of one pen.
 
+## Account panel (#57)
+
+- **Everyday actions first, deletion last and apart.** "Back to pens" and "Sign out" are grouped. "Delete account & all data" comes after them, under its own "Danger zone" heading, with space and a divider between. It used to sit above them as an identical full-width button, and got tapped by mistake.
+- **Quieter, not smaller.** It is a left-aligned, underlined text button in the red ink, not a bordered block. It keeps a 44px hit target, the focus ring and full-strength contrast, and DOM order matches what's on screen. The confirmation dialog is unchanged.
+
 ## Next-dose forecast (#37)
 
 - **One notion of dosing time, in one function.** `dosing_time.js#dosingTime` is what both the on-screen forecast and the calendar export call. Pressing "Dose now" is the best observation counta can get without asking a question nobody wants — the person is dosing as they press it — so that moment, rounded to the half hour, is stored against the dose as a wall-clock `HH:MM` and preferred everywhere. With nothing observed yet it falls back to #14's original proxy, the moment you're here now, and the copy says it's a guess.

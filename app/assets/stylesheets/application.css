@@ -101,6 +101,13 @@ button{font:inherit;cursor:pointer}
 .iconbtn{border:1px solid var(--line);background:#fff;border-radius:999px;width:28px;height:28px;font-weight:700;
          color:var(--brand);flex:none}
 .account-btn{width:34px;height:34px}
+/* Account panel (#57). Deleting the account is kept apart from the everyday
+ * buttons and is not drawn as their peer, but keeps a 44px hit target. */
+.account-actions{margin-top:18px}
+.danger-zone{margin-top:32px;padding-top:16px;border-top:1px solid var(--line)}
+.card .danger-zone h2{margin-bottom:4px}
+.quiet-danger{min-height:44px;margin-left:-4px;padding:8px 4px;border:0;border-radius:8px;background:none;
+              color:var(--red-ink);font-size:14px;font-weight:600;text-align:left;text-decoration:underline}
 .linklike{border:0;background:none;padding:0;color:var(--brand);text-decoration:underline;font-size:inherit}
 /* segmented unit toggle */
 .seg{display:flex;border:1.5px solid var(--brand);border-radius:10px;overflow:hidden}

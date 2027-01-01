@@ -47,4 +47,29 @@ RSpec.describe "Phone layout", type: :system do
       expect_header_to_fit(width)
     end
   end
+
+  it "puts account deletion last, well clear of the everyday buttons (#57)" do
+    resize_to(375)
+    find("#account-btn").click
+    expect(page).to have_css("#account-screen:not([hidden])")
+
+    layout = page.evaluate_script(<<~JS)
+      (() => {
+        const signOut = document.getElementById("sign-out");
+        const del = document.getElementById("delete-account");
+        return {
+          followsInDom: Boolean(signOut.compareDocumentPosition(del) & Node.DOCUMENT_POSITION_FOLLOWING),
+          gap: del.getBoundingClientRect().top - signOut.getBoundingClientRect().bottom,
+          height: del.getBoundingClientRect().height
+        };
+      })()
+    JS
+
+    expect(layout["followsInDom"]).to be(true), "delete comes before sign out in keyboard and reading order"
+    expect(layout["gap"]).to be >= 40
+    expect(layout["height"]).to be >= 44
+
+    find("#delete-account").click
+    expect(page).to have_css("#delete-dlg[open]")
+  end
 end
