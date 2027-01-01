@@ -15,6 +15,7 @@ import {
   daysBetween, stepUndeliverable, planStepError, clicksForPen, isNewerRevision,
   reachableSteps, priorDosesFor, planPens, penDoseSegments
 } from "plan";
+import { changedFields, applyFormEdit, scaleDiffers, same, ChangedElsewhereError } from "pen_merge";
 import { t, clicks, tNodes } from "i18n";
 
 const $ = id => document.getElementById(id);
@@ -40,6 +41,7 @@ let pens = [];           // [{id, data, updatedAt}] — data is the decrypted bl
 let activePen = null;    // element of pens
 let unreadablePens = 0;  // stored pens this session could not open (loadPens)
 let editingPen = null;   // pen being edited in setup, null = creating new
+let opened = null;       // { data, form } as they stood when editingPen was opened
 let askedClicks = 8;     // the dose chosen, by the person or for them, in clicks
 let doseClicks = 8;      // what the dial shows: that, held to what the pen can give
 let entryUnit = "units"; // 'units' | 'clicks'
@@ -172,123 +174,132 @@ function mergeHistory(mine, theirs) {
   return byDate(merged);
 }
 
-async function persistPen(p, opts = {}) {
-  // Whether the CALLER is deciding the archive state matters on retry: an
-  // ordinary dose save must not carry its stale idea of it (see below).
-  const archiveIsIntentional = "archived" in opts;
-  let archived = archiveIsIntentional ? opts.archived : p.archivedAt != null;
+// The event UIDs an earlier export left live in someone's calendar. Absent on a
+// pen that exported before per-step events existed, when the single "dose" slot
+// was the whole series; empty on one that has never exported, which has nothing
+// to cancel and must not be sent tombstones for events that don't exist.
+const publishedSlots = d => d.calendarSlots ?? ((d.calendarSequence || 0) > 0 ? [ "dose" ] : []);
 
-  if (!p.id) {
-    adoptRow(p, await api("/api/pens", {
-      method: "POST", body: { blob: await encryptPayload(dek, p.data), archived }
-    }));
-    return;
-  }
+async function createPen(data) {
+  const p = { data };
+  adoptRow(p, await api("/api/pens", {
+    method: "POST", body: { blob: await encryptPayload(dek, data), archived: false }
+  }));
+  pens.push(p);
+  return p;
+}
 
-  const write = async () => api(`/api/pens/${p.id}`, {
-    method: "PUT",
-    body: {
-      blob: await encryptPayload(dek, p.data),
-      archived,
-      // What this write is based on. The server rejects it if the stored row
-      // has moved on, rather than letting a stale tab overwrite a whole dose
-      // history (issue #2).
-      expected_updated_at: p.updatedAt
-    }
-  });
+// Saves a change to a pen that is already stored.
+//
+// `change` takes the pen's data and returns the data to store, without altering
+// what it was given, or null to store nothing. It is a function rather than a
+// finished blob because it may have to be applied twice. A write carries the
+// whole pen, so if another device saved first the server refuses ours and hands
+// back theirs, and the change is applied again to that. Only what `change` does
+// is ever taken from this tab; everything else is the other device's (#48).
+//
+// Anything a change works out from the pen has to be worked out inside it, or
+// it describes a pen that may no longer be the one stored (AGENTS.md §9.12).
+// `p.data` is the data it was given, so helpers that read the open pen agree.
+//
+// `archived` is the archive state this save means to set. Left out, a save keeps
+// whatever is stored: a dose must not un-archive a pen another device archived.
+//
+// Saves to one pen take turns. Two at once from the same tab would each be built
+// without the other, and the later answer would put the earlier pen back.
+//
+// A lost answer is not a failed save. If a write ends without one, the stored
+// pen is looked at, and if the change is already in it then it was saved. So a
+// change has to recognise its own result: applied again, it makes no difference.
+//
+// On failure `p` is as the server last described it, so callers have nothing to
+// undo. `unsure` on the error means that even looking failed, and nobody here
+// can say whether the change was stored (see whyNotSaved).
+function savePen(p, change, { archived } = {}) {
+  const turn = (p.saving ?? Promise.resolve()).then(() => saveNow(p, change, archived));
+  p.saving = turn.catch(() => {});
+  return turn;
+}
 
-  try {
-    adoptRow(p, await write());
-  } catch (e) {
-    if (e.status !== 409) throw e;
-    // Another device got there first. Merge its history with ours and retry
-    // once against the version it wrote — a second conflict means something
-    // is writing continuously, and failing loudly beats looping.
-    //
-    // Snapshot first: if the retry also fails, the caller's rollback runs
-    // against state we've already rewritten, and it would undo the wrong
-    // thing. On failure this leaves the pen exactly as the caller handed it
-    // over, so their rollback means what it says.
-    const snapshot = {
-      history: p.data.history, updatedAt: p.updatedAt, archived,
-      calendarUid: p.data.calendarUid, calendarSequence: p.data.calendarSequence,
-      calendarSlots: p.data.calendarSlots, plan: p.data.plan
-    };
+// Saves to a pen wait for each other, so one that never ends would hold up every
+// dose after it, unsent and with nothing on screen to say so.
+const SAVE_TIMEOUT_MS = 30_000;
+
+async function saveNow(p, change, archived) {
+  for (let retrying = false; ; retrying = true) {
+    const data = change(p.data);
+    if (!data) return;
     try {
-      const theirs = await decryptPayload(dek, e.body.blob);
-      p.data.history = mergeHistory(p.data.history || [], theirs.history || []);
-      // History's union-merge doesn't generalise to every blob field: a
-      // non-append-only field (one device's write means to REPLACE a value,
-      // not add to a set) needs its own policy here, or the retry below
-      // silently overwrites whatever the winning device stored with this
-      // device's stale copy. calendarUid/calendarSequence (#14) are the
-      // first of these — issue #21's plan.rev will join this list, and
-      // needs the same treatment.
-      //
-      // calendarUid: theirs already persisted first, and may already be
-      // live in a third-party calendar under it — theirs always wins over
-      // a locally-minted guess.
-      if (theirs.calendarUid) p.data.calendarUid = theirs.calendarUid;
-      // calendarSequence: RFC 5545 requires it to only grow. A write that
-      // means to bump it (an export, opts.bumpCalendarSequence) must land
-      // STRICTLY ABOVE theirs, not above this device's now-stale bump —
-      // otherwise the loser of the race walks the sequence backwards and
-      // calendar clients ignore the winner's already-exported update as
-      // stale. A write that doesn't intend to touch it just adopts theirs,
-      // same as archived below.
-      if (opts.bumpCalendarSequence) {
-        p.data.calendarSequence = (theirs.calendarSequence || 0) + 1;
-      } else if (theirs.calendarSequence != null) {
-        p.data.calendarSequence = theirs.calendarSequence;
+      const row = await api(`/api/pens/${p.id}`, {
+        method: "PUT",
+        body: {
+          blob: await encryptPayload(dek, data),
+          archived: archived ?? p.archivedAt != null,
+          // What this write is based on. The server rejects it if the stored
+          // row has moved on, rather than letting a stale tab overwrite a whole
+          // dose history (issue #2).
+          expected_updated_at: p.updatedAt
+        },
+        timeoutMs: SAVE_TIMEOUT_MS
+      });
+      p.data = data;
+      adoptRow(p, row);
+      return;
+    } catch (e) {
+      if (e.status >= 400 && e.status < 500) {
+        // Once. A second conflict means something is writing continuously, and
+        // failing loudly beats looping.
+        if (e.status !== 409 || retrying) throw e;
+        await adoptStored(p, e.body);
+        continue;
       }
-      // calendarSlots (#45): the event UIDs the last export left live, so a
-      // later one can retire exactly those once the plan naming them is
-      // shortened or removed. Unioned, not replaced: two devices may have
-      // exported different ladders, and every slot either of them made live is
-      // still sitting in the user's calendar. Dropping one here strands a live
-      // dose reminder; keeping a spare only costs one cancellation that finds
-      // nothing, and it is not re-sent.
-      p.data.calendarSlots = [ ...new Set([
-        ...(theirs.calendarSlots ?? []), ...(p.data.calendarSlots ?? [])
-      ]) ];
-      // plan (#21): also not append-only — an edit REPLACES the steps, so
-      // there is nothing to union. Same two policies as calendarSequence:
-      //   - a write that doesn't mean to touch the plan (logging a dose,
-      //     archiving, exporting) adopts theirs, or it would push its own
-      //     stale copy over the other device's edit;
-      //   - a write that DOES mean to (opts.planIntent — only savePenForm)
-      //     keeps ours unless theirs is strictly newer by `rev`, which is the
-      //     entire reason `rev` exists.
-      // Known edge, chosen deliberately: removing a plan here while another
-      // device edits it lets the edit win, because a removal has no rev to
-      // compare. That errs toward keeping data the user typed, and removing
-      // again works — the opposite default would silently discard their edit.
-      // Same comparator plan.js uses everywhere else, so "which copy is newer"
-      // has one definition. Note the asymmetry it introduces here and why it
-      // is wanted: a local plan of null scores 0, so a concurrent edit wins
-      // over a removal, per the note above.
-      if (opts.planIntent) {
-        if (isNewerRevision(theirs.plan, p.data.plan)) p.data.plan = theirs.plan;
-      } else {
-        p.data.plan = theirs.plan ?? null;
+      try {
+        const rows = await api("/api/pens", { timeoutMs: SAVE_TIMEOUT_MS });
+        const row = rows.find(stored => stored.id === p.id);
+        if (row && row.updated_at !== p.updatedAt) await adoptStored(p, row);
+      } catch (lookError) {
+        console.error(lookError);
+        e.unsure = true;
+        throw e;
       }
-      p.updatedAt = e.body.updated_at;
-      // If the other device archived the pen, a dose save must not undo that:
-      // this write never intended to change archive state, so adopt theirs.
-      if (!archiveIsIntentional) archived = e.body.archived_at != null;
-      adoptRow(p, await write());
-    } catch (retryError) {
-      p.data.history = snapshot.history;
-      p.data.calendarUid = snapshot.calendarUid;
-      p.data.calendarSequence = snapshot.calendarSequence;
-      p.data.calendarSlots = snapshot.calendarSlots;
-      p.data.plan = snapshot.plan;
-      p.updatedAt = snapshot.updatedAt;
-      archived = snapshot.archived;
-      throw retryError;
+      const archiveStored = archived === undefined || archived === (p.archivedAt != null);
+      if (archiveStored && same(change(p.data), p.data)) return;
+      // Not there. But a request that ran out of time may still be on its way.
+      e.unsure = e.name === "TimeoutError" || e.status === 504;
+      throw e;
     }
   }
 }
+
+// Takes on the pen as the server has it, when that is not the one this tab had.
+async function adoptStored(p, row) {
+  const theirs = await decryptPayload(dek, row.blob);
+  // Whatever this is, it isn't a pen this code understands, so it isn't this
+  // code's to write over.
+  if (!isPen(theirs)) throw new Error("the stored pen could not be read");
+  const before = p.data;
+  // Two things are merged rather than adopted. A dose either side knows about
+  // was taken. And an event either side knows to have published may still be in
+  // someone's calendar, reminding them of an amount: the other device's export
+  // may have gone to another calendar, or the answer to ours may have been lost.
+  // Cancelling one twice is the cheaper mistake.
+  const live = publishedSlots(theirs);
+  const stranded = publishedSlots(before).filter(slot => !live.includes(slot));
+  p.data = {
+    ...theirs,
+    history: mergeHistory(before.history, theirs.history),
+    ...(stranded.length ? { calendarSlots: [ ...live, ...stranded ] } : {})
+  };
+  adoptRow(p, row);
+  // The dial is a click count, chosen against the pen that was on screen. If a
+  // click now delivers something else, start it again: 20 U dialled on a Fiasp
+  // must not turn into 40 U because the pen became a Tresiba.
+  if (p === activePen && scaleDiffers(before, p.data)) seedDial();
+}
+
+// What to tell someone about a save that failed: `key`, which may say that
+// nothing was stored, unless nobody knows that.
+const whyNotSaved = (e, key, vars) => t(e.unsure ? "errors.unsure" : key, vars);
 
 // Whether a decrypted blob has what the dose screen can't be drawn without.
 // Without it the app opened on a blank card or on "NaN clicks left", however
@@ -483,7 +494,7 @@ function planProgressError() {
 function buildPlanSelect(key) {
   const sel = $("f-plan");
   const presets = planPresetsFor(key);
-  const existing = editingPen?.data?.plan ?? null;
+  const existing = editingPen ? opened.data.plan ?? null : null;
   const donor = existing ? null : donorPlan(key);
 
   sel.innerHTML = "";
@@ -513,7 +524,7 @@ function buildPlanSelect(key) {
 // summary a user reads is produced by the same code that stores it.
 function planFromSetupForm() {
   const sel = $("f-plan").value;
-  const existing = editingPen?.data?.plan ?? null;
+  const existing = editingPen ? opened.data.plan ?? null : null;
 
   // Carried over exactly like history / registrationIds / calendarUid:
   // savePenForm rebuilds the WHOLE blob on every save, including a save that
@@ -700,6 +711,7 @@ function planFormError(plan, penShape) {
 }
 
 function enterSetup(fromDose) {
+  formSession++;
   $("setup-card").hidden = false;
   $("dose-card").hidden = true;
   $("cancel-setup").hidden = !fromDose;
@@ -712,19 +724,58 @@ function enterSetup(fromDose) {
   $("f-product").focus({ preventScroll: true });
 }
 
-async function savePenForm() {
+// The setup form as the blob fields it would write, excluding the plan, which
+// has its own select and its own rules (planFromSetupForm).
+function readPenForm() {
   const key = $("f-product").value, p = productByKey(key);
-  const capSel = $("f-capacity").value;
-  let capUnits, capMl, unitName = p.unit;
-  if (capSel === "custom") {
+  let capUnits, capMl, unit = p.unit;
+  if ($("f-capacity").value === "custom") {
     capUnits = parseFloat($("f-cap-units").value) || 0;
     capMl = null;
-    if (key === "custom") unitName = ($("f-cap-unitname").value || "mg").trim();
+    if (key === "custom") unit = ($("f-cap-unitname").value || "mg").trim();
   } else {
     capUnits = p.capacity_units;
     capMl = p.capacity_ml;
   }
-  const totalClicks = parseInt($("f-clicks").value, 10);
+  return {
+    productKey: key,
+    name: key === "custom" ? ($("f-name").value || "My pen") : p.name,
+    strength: key === "custom" ? "" : p.strength,
+    unit, decimals: p.decimals,
+    // Listed products carry a verified counter_style; for an unlisted pen only
+    // the user can say, so it's asked at setup (defaulting to the wording that
+    // makes no claim about the window).
+    counterStyle: key === "custom" ? $("f-counter-style").value : p.counter_style,
+    capUnits, capMl, totalClicks: parseInt($("f-clicks").value, 10),
+    batch: $("f-batch").value.trim(), expiry: $("f-expiry").value,
+    freqDays: parseFloat($("f-freq").value),
+    // Never Infinity here: the blob is JSON, and JSON.stringify(Infinity) is
+    // "null", which read back as 0 through Math.min and silently clamped every
+    // dose to 1 click. null means "no dial limit known" — see clampDose.
+    maxDialClicks: p.max_dial_clicks ?? null,
+    common: p.common_doses, theme: p.theme
+  };
+}
+
+// Which opening of the form, or return to the dose screen, this is. A save that
+// lands after the person has moved on must not take them back, or close a form
+// they have since opened on another pen.
+let formSession = 0;
+
+const savingForms = new Set(); // pens whose form is on its way, or "new"
+async function savePenForm() {
+  // A second press while the first is on its way would save the form again, on
+  // top of itself: a second pen, or a second edit that finds the pen changed.
+  // Another pen's form is its own save.
+  const form = editingPen ?? "new";
+  if (savingForms.has(form)) return;
+  savingForms.add(form);
+  try { await submitPenForm(); } finally { savingForms.delete(form); }
+}
+
+async function submitPenForm() {
+  const form = readPenForm();
+  const { capUnits, totalClicks } = form;
   if (!capUnits || !totalClicks) {
     alert(t("errors.capacity_required"));
     return;
@@ -736,78 +787,83 @@ async function savePenForm() {
   }
   const plan = planFromSetupForm();
   const planError = planFormError(plan, {
-    capUnits, totalClicks, maxDialClicks: p.max_dial_clicks ?? null,
-    unit: unitName, decimals: p.decimals
+    capUnits, totalClicks, maxDialClicks: form.maxDialClicks,
+    unit: form.unit, decimals: form.decimals
   });
   if (planError) {
     alert(planError);
     return;
   }
-  // Spread the existing blob first, then override only what this form owns.
-  //
-  // This function rebuilds the entire blob on every save, including a save
-  // that only fixes a typo'd batch number — so under the old shape any field
-  // the literal forgot to name was silently deleted by an unrelated edit. That
-  // class has now been patched three times (the capacity reset in #1,
-  // calendarUid/calendarSequence in #14, plan here). Spreading makes survival
-  // the default rather than something each new field has to remember, so the
-  // next field added to the blob is safe by construction.
-  //
-  // The defaults below still matter: a NEW pen has nothing to spread from, and
-  // they are what a first save writes.
-  const data = {
-    history: [], registrationIds: [], calendarUid: null, calendarSequence: 0,
-    calendarSlots: null,
-    ...(editingPen?.data ?? {}),
-
-    // Everything from here down is owned by this form and always overwritten.
-    v: 1,
-    productKey: key,
-    name: key === "custom" ? ($("f-name").value || "My pen") : p.name,
-    strength: key === "custom" ? "" : p.strength,
-    unit: unitName, decimals: p.decimals,
-    // Listed products carry a verified counter_style; for an unlisted pen only
-    // the user can say, so it's asked at setup (defaulting to the wording that
-    // makes no claim about the window).
-    counterStyle: key === "custom" ? $("f-counter-style").value : p.counter_style,
-    capUnits, capMl, totalClicks,
-    batch: $("f-batch").value.trim(), expiry: $("f-expiry").value,
-    freqDays: parseFloat($("f-freq").value),
-    // Never Infinity here: the blob is JSON, and JSON.stringify(Infinity) is
-    // "null", which read back as 0 through Math.min and silently clamped every
-    // dose to 1 click. null means "no dial limit known" — see clampDose.
-    maxDialClicks: p.max_dial_clicks ?? null,
-    common: p.common_doses, theme: p.theme,
-    // The plan IS form-owned — the select decides it, and its "keep" branch is
-    // what makes an unrelated edit preserve the ladder rather than the spread
-    // above (which would also preserve it, but silently, and would keep a plan
-    // the user had just chosen to remove).
-    plan
-  };
-
-  // Don't mutate local state until the server has it: a failed save used to
-  // leave the UI (and the switcher) showing a pen the server never received.
-  const target = editingPen ?? { id: null, data: null };
-  const previousData = target.data;
-  target.data = data;
-  const isNew = !editingPen;
-  if (isNew) pens.push(target);
+  let target = editingPen;
+  const session = formSession;
   try {
-    // planIntent: this is the ONE write that means to decide the plan, so on a
-    // 409 it keeps its own copy unless the other device's is newer by rev.
-    // Every other write adopts theirs (see persistPen).
-    await persistPen(target, { planIntent: true });
+    if (target) {
+      const edit = {
+        from: opened.data, form, changed: changedFields(opened.form, form),
+        plan, planEdited: $("f-plan").value !== "keep" && !same(plan, opened.data.plan)
+      };
+      await savePen(target, stored => applyFormEdit(stored, edit));
+    } else {
+      target = await createPen({
+        history: [], registrationIds: [], calendarUid: null, calendarSequence: 0,
+        calendarSlots: null, v: 1, ...form, plan
+      });
+    }
   } catch (e) {
-    if (isNew) pens = pens.filter(p => p !== target);
-    else target.data = previousData;
+    if (e instanceof ChangedElsewhereError && session === formSession) {
+      // Shown before the form is filled in again, so the person knows why the
+      // values in front of them are about to change.
+      alert(t("errors.pen_changed_elsewhere"));
+      openPenForm(target);
+      return;
+    }
     console.error(e);
-    alert(t("errors.save_pen"));
+    alert(whyNotSaved(e, "errors.save_pen"));
+    return;
+  }
+  announce(t("status.pen_saved"));
+  if (session !== formSession) {
+    buildSwitcher(); // its name or percentage may have changed
     return;
   }
   activePen = target;
   editingPen = null;
   enterDoseMode();
-  announce(t("status.pen_saved"));
+}
+
+// Opens the settings form on a stored pen.
+function openPenForm(p) {
+  activePen = editingPen = p;
+  const d = pen();
+  opened = { data: d };
+  buildProductSelect();
+  fillSetupForm(d.productKey);
+  if (d.productKey === "custom") {
+    $("f-name").value = d.name;
+    $("f-counter-style").value = d.counterStyle || "progress";
+  }
+  // fillSetupForm resets capacity to the product preset, so a pen set up
+  // with a custom capacity must have it restored — otherwise editing (say)
+  // the expiry silently rewrites capacity back to the preset and every
+  // future clicks-to-mg conversion is wrong on a pen that holds something
+  // else entirely.
+  const preset = productByKey(d.productKey);
+  const usesPreset = preset.capacity_units != null &&
+    Number(preset.capacity_units) === Number(d.capUnits);
+  $("f-capacity").value = usesPreset ? "0" : "custom";
+  $("custom-cap-wrap").hidden = usesPreset;
+  if (!usesPreset) {
+    $("f-cap-units").value = d.capUnits;
+    $("f-cap-unitname").value = d.unit;
+  }
+  $("f-batch").value = d.batch ?? "";
+  $("f-expiry").value = d.expiry ?? "";
+  $("f-clicks").value = d.totalClicks;
+  $("f-freq").value = String(d.freqDays);
+  // Read back from the filled-in form, so that what counts as an edit is what
+  // the person changed rather than what a form control did to a stored value.
+  opened.form = readPenForm();
+  enterSetup(true);
 }
 
 // The header chip is the pen switcher: pens in use, plus the add-a-pen entry
@@ -892,6 +948,7 @@ function renderArchivedNote(p) {
 }
 
 function enterDoseMode() {
+  formSession++;
   $("setup-card").hidden = true;
   $("dose-card").hidden = false;
   buildSwitcher();
@@ -960,10 +1017,10 @@ function syncDialToPlan() {
 
 async function setArchived(flag) {
   try {
-    await persistPen(activePen, { archived: flag });
+    await savePen(activePen, data => data, { archived: flag });
   } catch (e) {
     console.error(e);
-    alert(t("errors.update_pen"));
+    alert(whyNotSaved(e, "errors.update_pen"));
     return;
   }
   editingPen = null;
@@ -1374,6 +1431,8 @@ async function startSignup() {
   $("disclaimer-dlg").showModal();
 }
 
+// The dose the open dialog is asking about.
+let confirming = null;
 // Fresh user-activation for a follow-up WebAuthn call (see passkeys.js).
 function requestGesture() {
   return new Promise(resolve => {
@@ -1529,7 +1588,7 @@ function icsSeries(d, segments, previousSlots, late) {
   // telling someone to inject out of an empty pen. That is the one case where
   // an export is all tombstones and no doses.
   const flat = remainingDoses() > 0
-    ? [ { slot: "dose", doses: remainingDoses(), summary: summaryFor(doseClicks) } ]
+    ? [ { slot: "dose", doses: remainingDoses(), summary: summaryFor(wantedClicks()) } ]
     : [];
   let events = segments.length
     ? segments.map(s => ({
@@ -1559,10 +1618,10 @@ function icsSeries(d, segments, previousSlots, late) {
   return { events, cancelled: previousSlots.filter(slot => !live.has(slot)) };
 }
 
-// Everything the series is derived from, as a comparable value. Used only to
-// notice that a 409 merge moved the ground under a series already computed —
-// see the loop below.
-const seriesInputs = d => JSON.stringify([ d.plan, d.history, d.totalClicks ]);
+// Why an export was refused, as the key of the message that says so.
+class ExportRefused extends Error {
+  constructor(key) { super(key); this.key = key; }
+}
 
 // The doses the plan still has for this pen, step by step, or none without one.
 const planSegments = plan => (plan ? penDoseSegments(plan, pens, {
@@ -1574,71 +1633,59 @@ const planSegments = plan => (plan ? penDoseSegments(plan, pens, {
 const hasDosesToSchedule = () => planSegments(activePlan()).length > 0 || remainingDoses() > 0;
 
 async function buildIcsForExport(now = new Date()) {
-  const d = pen();
-  // What the last export left live in the user's calendar, and so the only
-  // thing there is to retire. Absent on a pen that exported before per-step
-  // events existed — back then the single "dose" slot was the whole series —
-  // and empty on a pen that has never exported at all, which has nothing to
-  // cancel and must not be sent tombstones for events that don't exist.
-  const previousSlots = d.calendarSlots ?? ((d.calendarSequence || 0) > 0 ? [ "dose" ] : []);
-  // Nothing to schedule and nothing to withdraw. An empty pen that HAS
-  // published reminders falls through, so it can cancel them.
-  if (!hasDosesToSchedule() && !previousSlots.length) return null;
+  const target = activePen, asPressed = target.data;
+  let file = null;
+  // The whole file is worked out inside the save, from the pen that save is
+  // about to store. If another device saved first this runs again on their pen,
+  // so what is published can't be a schedule for one that no longer exists.
+  await savePen(target, d => {
+    file = null;
+    if (activePen !== target) throw new Error("another pen was opened before the export was built");
+    // The amount was chosen against the pen on screen when this was pressed. If
+    // a click now delivers something else, nobody has chosen one. savePen has
+    // started the dial again, and they get to look at it first.
+    if (scaleDiffers(asPressed, d)) throw new ExportRefused("errors.export_changed_elsewhere");
 
-  const snapshotUid = d.calendarUid, snapshotSequence = d.calendarSequence;
-  const snapshotSlots = d.calendarSlots;
+    const previousSlots = publishedSlots(d);
+    // Nothing to schedule and nothing to withdraw. An empty pen that HAS
+    // published reminders falls through, so it can cancel them.
+    if (!hasDosesToSchedule() && !previousSlots.length) return null;
 
-  // Two passes at most. persistPen's 409 handler adopts the winning device's
-  // plan and doses, so a series computed before it can describe a pen that no
-  // longer exists — and publishing that under a HIGHER sequence would overwrite
-  // the winner's correct schedule with this tab's stale ladder, while leaving
-  // the slots it introduced live. When the merge moves anything the series
-  // feeds on, recompute against the merged state and write again. A second
-  // conflict is left to persistPen, which fails loudly rather than looping.
-  let series, start;
-  for (let attempt = 0; ; attempt++) {
-    const before = seriesInputs(d);
     const plan = activePlan();
+    // A plan's step is found by counting doses on every pen that carried it.
+    // With one of those possibly missing the count may be short, and a calendar
+    // would go on naming the wrong amount long after the notice on screen was
+    // read. An empty pen schedules nothing, so it can still withdraw.
+    if (unreadablePens && plan && hasDosesToSchedule()) throw new ExportRefused("errors.plan_uncounted");
     const segments = planSegments(plan);
-
-    // The same entries the on-screen forecast counts from.
-    const begins = seriesStart(scheduleEntries(plan), d.freqDays, now);
-    start = begins.start;
-
-    if (!d.calendarUid) d.calendarUid = crypto.randomUUID();
-    d.calendarSequence = (d.calendarSequence || 0) + 1;
-    series = icsSeries(d, segments, previousSlots, begins.late);
-    d.calendarSlots = series.events.map(e => e.slot);
-    try {
-      // bumpCalendarSequence: this write's INTENT is to advance the counter,
-      // so on a 409 the conflict handler must rebase the bump onto whatever
-      // the winning device already stored, not silently keep this device's
-      // now-stale guess (see the merge-policy comment in persistPen).
-      await persistPen(activePen, { bumpCalendarSequence: true });
-    } catch (e) {
-      d.calendarUid = snapshotUid;
-      d.calendarSequence = snapshotSequence;
-      d.calendarSlots = snapshotSlots;
-      throw e;
-    }
-    if (attempt > 0 || seriesInputs(d) === before) break;
-  }
-  return buildIcs(d, activePen.id, series, start);
+    // The same entries the on-screen forecast counts from, so the two cannot
+    // name different days (#56).
+    const { start, late } = seriesStart(scheduleEntries(plan), d.freqDays, now);
+    const series = icsSeries(d, segments, previousSlots, late);
+    const next = {
+      ...d,
+      calendarUid: d.calendarUid || crypto.randomUUID(),
+      // Strictly above the stored count, whoever stored it: RFC 5545 clients
+      // ignore an update whose SEQUENCE has not grown.
+      calendarSequence: (d.calendarSequence || 0) + 1,
+      calendarSlots: series.events.map(e => e.slot)
+    };
+    file = buildIcs(next, target.id, series, start);
+    return next;
+  });
+  return file;
 }
 
 async function downloadIcs() {
-  // A plan's step is found by counting doses on every pen that carried it. With
-  // one of those possibly missing the count may be short, and a calendar would
-  // go on naming the wrong amount long after the notice on screen was read. An
-  // empty pen schedules nothing, so it can still withdraw what it published.
-  if (unreadablePens && activePlan() && hasDosesToSchedule()) {
-    alert(t("errors.plan_uncounted"));
-    return;
+  let ics;
+  try {
+    ics = await buildIcsForExport();
+  } finally {
+    // Show what the file was made from. Saving it may have brought in another
+    // device's changes, whether or not the save then went through, and a
+    // guessed time moves with the clock.
+    if (!$("dose-card").hidden) refreshDoseScreen();
   }
-  const ics = await buildIcsForExport();
-  // Show what the file was made from. Saving it may have brought in another
-  // device's doses, and a guessed time moves with the clock.
-  if (!$("dose-card").hidden) refreshDoseScreen();
   if (!ics) {
     alert(t("errors.nothing_to_schedule"));
     return;
@@ -1747,35 +1794,7 @@ function wire() {
 
   $("save-pen").addEventListener("click", () => savePenForm().catch(e => alert(e.message)));
   $("cancel-setup").addEventListener("click", () => { editingPen = null; enterDoseMode(); });
-  $("edit-pen").addEventListener("click", () => {
-    editingPen = activePen;
-    const d = pen();
-    buildProductSelect();
-    fillSetupForm(d.productKey);
-    if (d.productKey === "custom") {
-      $("f-name").value = d.name;
-      $("f-counter-style").value = d.counterStyle || "progress";
-    }
-    // fillSetupForm resets capacity to the product preset, so a pen set up
-    // with a custom capacity must have it restored — otherwise editing (say)
-    // the expiry silently rewrites capacity back to the preset and every
-    // future clicks-to-mg conversion is wrong on a pen that holds something
-    // else entirely.
-    const preset = productByKey(d.productKey);
-    const usesPreset = preset.capacity_units != null &&
-      Number(preset.capacity_units) === Number(d.capUnits);
-    $("f-capacity").value = usesPreset ? "0" : "custom";
-    $("custom-cap-wrap").hidden = usesPreset;
-    if (!usesPreset) {
-      $("f-cap-units").value = d.capUnits;
-      $("f-cap-unitname").value = d.unit;
-    }
-    $("f-batch").value = d.batch;
-    $("f-expiry").value = d.expiry;
-    $("f-clicks").value = d.totalClicks;
-    $("f-freq").value = String(d.freqDays);
-    enterSetup(true);
-  });
+  $("edit-pen").addEventListener("click", () => openPenForm(activePen));
 
   // dose entry
   $("seg-units").addEventListener("click", () => { entryUnit = "units"; renderDose(); $("f-dose").focus(); });
@@ -1788,19 +1807,26 @@ function wire() {
     renderDose();
   });
   $("dose-now").addEventListener("click", () => {
-    $("confirm-clicks").textContent = clicks(doseClicks);
-    const dte = $("f-date").value || todayISO();
+    // What the dialog asks about is what gets recorded. The dial can move while
+    // it is open, when a save still on its way completes a plan step.
+    confirming = {
+      pen: activePen, clicks: doseClicks, units: unitsForClicks(doseClicks),
+      date: $("f-date").value || todayISO()
+    };
+    $("confirm-clicks").textContent = clicks(confirming.clicks);
     $("confirm-mg").textContent = t("dose.confirm_sub", {
-      units: fmtU(unitsForClicks(doseClicks)), unit: pen().unit,
-      date: dte === todayISO() ? t("dose.today") : localDate(localMidnight(dte))
+      units: fmtU(confirming.units), unit: pen().unit,
+      date: confirming.date === todayISO() ? t("dose.today") : localDate(localMidnight(confirming.date))
     });
     $("confirm-dlg").showModal();
   });
   $("confirm-yes").addEventListener("click", async () => {
     $("confirm-dlg").close();
+    const { pen: target, date, ...amount } = confirming;
     // Stable id per dose so a merge can tell "the same dose, seen twice"
     // from "two identical doses on the same day", which are indistinguishable
     // by their contents alone.
+    //
     // Pressing "Dose now" is a better observation of when someone doses than
     // anything counta could ask for — they are doing it as they press it — so
     // the moment is captured, rounded to the half hour, and kept with the
@@ -1811,22 +1837,27 @@ function wire() {
     // other time entirely, and stamping the present moment on it would invent
     // an observation — the one thing this field must not do, since the
     // calendar export sets real reminders from it.
-    const enteredDate = $("f-date").value || todayISO();
-    const entry = { id: crypto.randomUUID(), date: enteredDate,
-                    clicks: doseClicks, units: unitsForClicks(doseClicks),
-                    ...(enteredDate === todayISO() ? { time: captureDosingTime(new Date()) } : {}) };
-    pen().history.push(entry);
+    const entry = {
+      id: crypto.randomUUID(), date, ...amount,
+      ...(date === todayISO() ? { time: captureDosingTime(new Date()) } : {})
+    };
+    const before = target.data;
     try {
-      await persistPen(activePen);
+      // The same dose, seen again, is not another one (see savePen).
+      await savePen(target, data => (data.history.some(h => h.id === entry.id)
+        ? data : { ...data, history: [ ...data.history, entry ] }));
     } catch (e) {
-      // Remove THIS dose, not "the last one": a merge sorts by date, so the
-      // entry at the end may be someone else's.
-      pen().history = pen().history.filter(h => h.id !== entry.id);
       console.error(e);
-      alert(t("errors.save_dose"));
+      // Left on the dose that was taken, in clicks, which is what was done to
+      // the pen. If another device has changed what a click delivers, savePen
+      // moved the dial, and recording it again from there would be a different
+      // dose.
+      if (activePen === target) ask(entry.clicks);
+      refreshDoseScreen();
+      alert(whyNotSaved(e, scaleDiffers(before, target.data) ? "errors.save_dose_pen_changed" : "errors.save_dose",
+        { dose: clicks(entry.clicks) }));
       return;
     }
-    renderHistory();
     // Captured BEFORE the re-dial below, which moves doseClicks on to the next
     // step's amount: reading the global afterwards announced the dose you are
     // about to take, not the one just recorded — "Dose recorded: 15 clicks"
@@ -1835,8 +1866,7 @@ function wire() {
     // The dose just recorded may have completed a step, so re-dial before
     // rendering — see syncDialToPlan.
     syncDialToPlan();
-    renderDose();
-    buildSwitcher(); // % remaining in the switcher label stays live
+    refreshDoseScreen();
     // The forecast changes at exactly this moment, and it is deliberately not
     // its own live region — two regions speaking at once is how one of them
     // gets dropped. Folded into the one announcement instead, so a screen
@@ -1849,6 +1879,8 @@ function wire() {
       ? t("status.dose_recorded_next", {
           count: recordedClicks, remaining: remainingClicks(), date: due })
       : t("status.dose_recorded", { count: recordedClicks, remaining: remainingClicks() }));
+    // Last, so that the pen behind the message is the changed one.
+    if (scaleDiffers(before, target.data)) alert(t("errors.dose_pen_changed", { dose: clicks(recordedClicks) }));
   });
   $("confirm-no").addEventListener("click", () => $("confirm-dlg").close());
   $("info-btn").addEventListener("click", () => $("info-dlg").showModal());
@@ -1884,7 +1916,10 @@ function wire() {
   $("ics-no").addEventListener("click", () => $("ics-dlg").close());
   $("ics-yes").addEventListener("click", () => {
     $("ics-dlg").close();
-    downloadIcs().catch(e => { console.error(e); alert(t("errors.save_ics")); });
+    downloadIcs().catch(e => {
+      console.error(e);
+      alert(whyNotSaved(e, e instanceof ExportRefused ? e.key : "errors.save_ics"));
+    });
   });
 
   // account panel

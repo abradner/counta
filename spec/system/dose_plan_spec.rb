@@ -1010,9 +1010,12 @@ RSpec.describe "Dose plan", type: :system do
         })().then(arguments[0])
       JS
 
-      # This tab re-saves the pen (a plan-intent write) holding rev 1.
+      # This tab transcribes the plan again, which makes it rev 2. Changing only
+      # the batch used to be enough to get here, when every form save counted as
+      # deciding the plan (#48).
       click_button "Edit this pen’s data"
       fill_in "f-batch", with: "LATER"
+      select PRESET, from: "f-plan"
       click_button "Save pen"
       expect(page).to have_css("#dose-card:not([hidden])", wait: 15)
 
@@ -1020,6 +1023,25 @@ RSpec.describe "Dose plan", type: :system do
       expect(data["batch"]).to eq("LATER")          # this tab's edit landed
       expect(data["plan"]["rev"]).to eq(9)          # ...but theirs is the newer plan
       expect(data["plan"]["label"]).to eq("Newer elsewhere")
+    end
+
+    # The other side of the same rule, so that "theirs" above can't be what
+    # every conflict ends in.
+    it "keeps this tab's plan when the other device's edit is not newer" do
+      page.evaluate_async_script(<<~JS)
+        (async () => {
+          const [row] = await window.countaTest.rows();
+          const data = await window.countaTest.decryptRow(row);
+          data.plan = { ...data.plan, label: "Older elsewhere" };
+          await window.countaTest.writeRow(row, data);
+        })().then(arguments[0])
+      JS
+      click_button "Edit this pen’s data"
+      select PRESET, from: "f-plan"
+      click_button "Save pen"
+      expect(page).to have_css("#dose-card:not([hidden])", wait: 15)
+
+      expect(stored_pen["plan"]).to include("rev" => 2, "label" => "Novo Nordisk published escalation")
     end
   end
 end

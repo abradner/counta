@@ -429,7 +429,30 @@ en:
       # useful and leaks implementation detail. Details go to the console.
       generic: Something went wrong. Please try again.
       save_pen: counta couldn’t save this pen, so your changes haven’t been stored. Please try again.
-      save_dose: counta couldn’t save that dose, so it hasn’t been recorded. Please try again.
+      pen_changed_elsewhere: >-
+        This pen was changed on another device while you were editing it, so
+        nothing from this form has been saved. The form now shows the pen as it
+        is. Make your change again if it’s still right.
+      export_changed_elsewhere: >-
+        This pen was changed on another device, so counta hasn’t made a calendar
+        file. The screen now shows the pen as it is. Check the dose, then export
+        again.
+      # Only for a save whose outcome is unknown: no answer, and no luck asking.
+      # Every other message here may say that nothing was stored.
+      unsure: >-
+        counta lost its connection and can’t tell whether that was saved. Reload
+        the page and check before you enter it again.
+      save_dose: >-
+        counta couldn’t save your dose of %{dose}, so it hasn’t been recorded.
+        Please try again.
+      save_dose_pen_changed: >-
+        counta couldn’t save your dose of %{dose}, so it hasn’t been recorded,
+        and this pen was changed on another device. The dial still shows
+        %{dose}, which may now read as a different amount. Please try again.
+      dose_pen_changed: >-
+        Your dose of %{dose} is recorded. This pen was changed on another device,
+        so a click may now mean a different amount. Check the dial before your
+        next dose.
       update_pen: counta couldn’t update this pen. Please try again.
       trash_pen: counta couldn’t trash this pen. Please try again.
       delete_account: counta couldn’t delete your account. Please try again.
