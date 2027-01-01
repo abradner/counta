@@ -23,8 +23,10 @@ body{font-family:system-ui,-apple-system,'Segoe UI',Helvetica,sans-serif;backgro
 header.top{display:flex;align-items:center;gap:10px;padding:6px 2px 12px}
 .logo{font-weight:800;font-size:20px;color:var(--brand);letter-spacing:-0.02em}
 .logo span{color:#e65300}
-/* the switcher: a real <select> styled as the header chip */
-select.pen-chip{margin-left:auto;width:auto;max-width:55%;font-size:13px;font-weight:600;
+/* the switcher: a real <select> styled as the header chip. min-width:0 lets it
+ * give way on a phone: a flex item otherwise refuses to shrink below its
+ * content, which pushed the account button off screen (#41). */
+select.pen-chip{margin-left:auto;width:auto;min-width:0;max-width:55%;font-size:13px;font-weight:600;
           background:var(--card);border:1px solid var(--line);
           border-radius:999px;padding:6px 12px;color:var(--ink);
           text-overflow:ellipsis}
@@ -36,7 +38,10 @@ main{display:grid;grid-template-columns:112px 1fr;gap:12px;align-items:start}
   .app{padding:8px 8px 32px}
   /* The pen is the constant anchor (docs/design-notes.md) — don't starve its
      column on small screens or it becomes the smallest thing on the page. */
-  main{grid-template-columns:124px 1fr;gap:10px}
+  /* Below about 356px the card beside it can't get any narrower, so the pen
+     column gives up width, as far as 88px, instead of the page scrolling
+     sideways (#41). */
+  main{grid-template-columns:minmax(88px,124px) 1fr;gap:10px}
   .card{padding:12px}
   .card h2{font-size:14px}
   .chips button{font-size:14px;padding:6px 8px;min-height:42px}
@@ -108,7 +113,9 @@ button{font:inherit;cursor:pointer}
 .chips button[aria-pressed=true]{border-color:var(--brand);background:#eaf1fb;color:var(--brand)}
 /* stepper */
 .doserow{display:grid;grid-template-columns:44px 1fr 44px;gap:6px;margin-top:10px}
-.doserow input{text-align:center;font-size:20px;font-weight:800}
+/* Little side padding: on a narrow phone the input is about 72px wide and the
+   usual 10px cut the dose number off (#41). */
+.doserow input{text-align:center;font-size:20px;font-weight:800;padding-left:4px;padding-right:4px}
 .doserow .step{min-height:48px;border-radius:10px;border:1.5px solid var(--line);background:#fff;font-size:22px;font-weight:800}
 .readout{margin-top:12px;padding:12px;border-radius:10px;background:#eaf1fb;color:var(--brand);text-align:center}
 .readout .big{font-size:30px;font-weight:800;letter-spacing:-.01em}
@@ -136,7 +143,10 @@ button{font:inherit;cursor:pointer}
 .warn.amber{background:var(--amber-bg);color:var(--amber-ink);border:1px solid var(--amber-line)}
 .warn.red{background:var(--red-bg);color:var(--red-ink);border:1px solid var(--red-line)}
 .history{list-style:none;margin:8px 0 0;padding:0;font-size:14px}
-.history li{display:flex;justify-content:space-between;gap:8px;padding:8px 2px;border-top:1px solid var(--line);white-space:nowrap}
+/* Each half of a row stays on one line, but the halves may stack: side by side
+   they are wider than the card on a 320px phone (#41). */
+.history li{display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 8px;padding:8px 2px;
+            border-top:1px solid var(--line);white-space:nowrap}
 .history li.empty{border:0;color:var(--ink-soft)}
 .history .mgv{color:var(--ink-soft)}
 dialog{border:0;border-radius:14px;padding:20px;max-width:380px;width:calc(100vw - 48px);box-shadow:0 12px 40px rgba(0,0,0,.25)}
