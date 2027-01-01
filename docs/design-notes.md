@@ -35,6 +35,7 @@ Current: label text squash-swaps, selector ribs shift 4 px. Needed:
 
 ## Multi-pen
 
+- **A pen that can't be opened never hides the others (#9, 2027-01-02).** One damaged blob used to fail the whole sign-in, with a message about the passkey. The pens that open are shown, and a notice above every signed-in screen says how many didn't, that counta hasn't changed or deleted them, and that the step, dates and amounts may be wrong without their doses. That matters most on a plan, whose step is found by counting doses on every pen that carried it, so scheduling a plan in the calendar is refused rather than left naming a step that may be wrong. An empty pen can still withdraw reminders it published.
 - Accessible primary control: the header chip becomes a pen switcher — a real `<select>` (or ARIA listbox) listing pens as "Wegovy · 9.6 mg · 62%". Zero a11y risk, works tonight.
 - Enhancement: swipeable carousel (per mockup, adjacent pens peeking) — `scroll-snap-type: x mandatory` + `scroll-padding` for the peek, each pen a focusable element in a listbox/tablist with roving tabindex and arrow-key support, changes announced via `aria-live`, chip stays in sync as the alternative input. Carousel is presentation; the chip/select remains the guaranteed path.
 

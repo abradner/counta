@@ -391,6 +391,20 @@ en:
       list_open_label: Open %{name}, archived %{date}
       list_empty: No archived pens
 
+    # Says what counta did, not what state the pen is in: a blob that won't
+    # open may well have been damaged by something else.
+    unreadable_pens:
+      one: >-
+        counta couldn’t open 1 of your pens. counta hasn’t changed or deleted
+        it, but the doses on it aren’t counted here. Your plan’s step, the dates
+        and the amounts below may be wrong, so check them against your own
+        records.
+      other: >-
+        counta couldn’t open %{count} of your pens. counta hasn’t changed or
+        deleted them, but the doses on them aren’t counted here. Your plan’s
+        step, the dates and the amounts below may be wrong, so check them
+        against your own records.
+
     account:
       passkey_row: Passkey %{number}
       passkey_added: added %{date}
@@ -423,6 +437,10 @@ en:
         Enter how much medicine the pen holds and how many clicks it has —
         counta needs both to convert between them.
       nothing_to_schedule: There are no doses left in this pen to schedule.
+      plan_uncounted: >-
+        counta couldn’t open one of your pens, so it can’t tell which step of
+        your plan comes next. It won’t put a schedule in your calendar that
+        might name the wrong amount.
       plan_units: Every plan step needs an amount greater than zero.
       plan_empty: That plan has no steps in it, so counta can’t tell what your next dose would be.
       plan_prior_negative: The number of doses you’ve already taken can’t be less than zero.
