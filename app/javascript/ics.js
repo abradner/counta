@@ -3,7 +3,7 @@
 // server. Deterministic UIDs per pen so a re-export replaces cleanly.
 
 import { t } from "i18n";
-import { dosingTime } from "dosing_time";
+import { advance, stepHours } from "dosing_time";
 
 function pad(n) { return String(n).padStart(2, "0"); }
 
@@ -23,27 +23,23 @@ function escapeText(s) {
   return String(s).replace(/\\/g, "\\\\").replace(/;/g, "\\;").replace(/,/g, "\\,").replace(/\n/g, "\\n");
 }
 
-// Whole hours a fractional cadence recurs by. Rounded ONCE, here, and used both
-// to write the RRULE and to step between segments — the two must be the same
-// integer or they disagree about where a segment ends. Rounding the whole span
-// instead (`round(doses * freqDays * 24)`) is the bug that hid here: at
-// freqDays 1.1 the rule steps 26 h an occurrence, so two doses land 52 h apart,
-// while the span rounds 52.8 to 53 and starts the next segment an hour late,
-// compounding down the ladder. Floored at 1 because INTERVAL=0 is not a legal
-// recurrence and would make the whole file unparseable.
-function stepHours(freqDays) {
-  return Math.max(1, Math.round(freqDays * 24));
-}
-
-// One dose reminder, `doses` occurrences apart by the pen's frequency, starting
-// `from`. Whole-day cadences step by calendar days so a 25-hour day still lands
-// on the right date; fractional ones (3.5 = twice weekly) step the wall clock by
-// hours, matching how a floating FREQ=HOURLY rule is read (AGENTS.md §9.6).
-function advance(from, doses, freqDays) {
-  const d = new Date(from);
-  if (Number.isInteger(freqDays)) d.setDate(d.getDate() + doses * freqDays);
-  else d.setHours(d.getHours() + doses * stepHours(freqDays));
-  return d;
+// RFC 5545 §3.1: a content line holds at most 75 octets, and a longer one
+// continues on the next line after a space. Octets, not characters: an em dash
+// is three. Counted a code point at a time so that a fold never lands inside
+// one, which would corrupt it for a reader that decodes before unfolding.
+function fold(line) {
+  const utf8 = new TextEncoder();
+  let out = "", room = 75;
+  for (const char of line) {
+    const size = utf8.encode(char).length;
+    if (size > room) {
+      out += "\r\n ";
+      room = 74; // the leading space counts
+    }
+    out += char;
+    room -= size;
+  }
+  return out;
 }
 
 function rrule(freqDays, count) {
@@ -53,15 +49,17 @@ function rrule(freqDays, count) {
 }
 
 // pen: decrypted pen data; penId: server row id, used only as a UID fallback
-// for pens that predate calendarUid (see below). now: the moment export was
-// pressed — a parameter rather than an inline `new Date()` so callers (and
-// tests) can pin it; defaults to "actually now" for real exports.
+// for pens that predate calendarUid (see below). start: when the first dose
+// falls (dosing_time.js#seriesStart).
 //
 // `series` is what the caller worked out should be scheduled, already in the
 // order it happens:
 //
-//   { events:    [ { slot, doses, summary } ],   // slot names the UID
-//     cancelled: [ slot, ... ] }                 // tombstones, see below
+//   { events:    [ { slot, doses, summary, at } ],   // slot names the UID
+//     cancelled: [ slot, ... ] }                     // tombstones, see below
+//
+// `at` is only set on a dose that can't be reminded of at its place in the
+// series, because that moment has passed.
 //
 // A pen with no plan passes one event on slot "dose"; a laddered one passes a
 // "dose-s{n}" event per step it reaches (#45). This module does not know what a
@@ -69,7 +67,7 @@ function rrule(freqDays, count) {
 // plan.js#penDoseSegments and the copy in app.js, and neither leaks in here.
 //
 // Returns null if there is nothing left to schedule.
-export function buildIcs(pen, penId, series, now = new Date(), entriesForTime = null) {
+export function buildIcs(pen, penId, series, start) {
   const events = series?.events ?? [];
   const cancelled = series?.cancelled ?? [];
   const totalDoses = events.reduce((sum, e) => sum + e.doses, 0);
@@ -78,26 +76,6 @@ export function buildIcs(pen, penId, series, now = new Date(), entriesForTime = 
   // reminders are still in the calendar telling them to inject, and a
   // cancellation-only file is the only thing that takes them back.
   if (totalDoses < 1 && !cancelled.length) return null;
-
-  // Doses can be backdated, so the last ENTERED dose isn't the latest one.
-  // Anchoring on entry order put the whole series (and the refill event) a
-  // cycle early — sort before taking the most recent date.
-  const dates = pen.history.map(h => h.date).sort();
-  const last = dates.length ? dates[dates.length - 1] : null;
-  const start = last ? new Date(last + "T00:00") : new Date();
-  if (last) start.setDate(start.getDate() + Math.round(pen.freqDays));
-
-  // The dosing time (#14, unified with the on-screen forecast in #37): still
-  // no "what time do you dose?" question — that would cost a screen (AGENTS.md
-  // §2's "trivially easy" rule) — but the guess is now informed. dosingTime
-  // prefers the time a dose was actually recorded at and falls back to the
-  // moment of export, rounded, exactly as before. The screen calls the same
-  // function, so the calendar and the forecast cannot name different times.
-  //
-  // Only the hour and minute are taken from it: the reminder's DATE comes from
-  // the dose schedule above, never from "now".
-  const [ hour, minute ] = dosingTime(entriesForTime ?? pen.history, now).split(":").map(Number);
-  start.setHours(hour, minute, 0, 0);
 
   // DTSTAMP is a real UTC instant per RFC 5545 — building it from the local
   // calendar date and suffixing "Z" put it on the wrong day for anyone whose
@@ -131,7 +109,7 @@ export function buildIcs(pen, penId, series, now = new Date(), entriesForTime = 
   const description = escapeText(t("ics.description"));
 
   for (const event of events) {
-    const from = advance(start, ordinal, pen.freqDays);
+    const from = event.at ?? advance(start, ordinal, pen.freqDays);
     const to = new Date(from);
     // Field arithmetic, not `+5*60*1000`: adding an instant to a floating local
     // time re-crosses the §9.6 hazard the rest of this file avoids.
@@ -223,5 +201,5 @@ export function buildIcs(pen, penId, series, now = new Date(), entriesForTime = 
     );
   }
   lines.push("END:VCALENDAR");
-  return lines.join("\r\n") + "\r\n";
+  return lines.map(fold).join("\r\n") + "\r\n";
 }
