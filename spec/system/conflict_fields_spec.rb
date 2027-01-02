@@ -105,7 +105,8 @@ RSpec.describe "Two devices saving the same pen", type: :system do
   # the order two of them overlap in. `hold` stops a request before it is sent,
   # `delay` stops its answer on the way back, and release(name) lets it go.
   # `lose` lets the server act on it and then drops the connection, for that one
-  # answer; `offline` does the same and leaves it down.
+  # answer; `offline` does the same and leaves it down. `late` drops the
+  # connection first, and the server acts on the save once it is released.
   def control_saves(rules)
     page.execute_script(<<~JS, rules.to_json)
       const rules = JSON.parse(arguments[0]), real = window.fetch, gates = {};
@@ -117,6 +118,10 @@ RSpec.describe "Two devices saving the same pen", type: :system do
         if (init?.method !== "PUT" || window.actingAsOtherDevice) return real(url, init);
         const save = { answered: false };
         const rule = rules[window.saves.push(save)] ?? {};
+        if (rule.late) {
+          gate(rule.late).promise.then(() => real(url, { ...init, signal: undefined })).then(() => { save.answered = true; });
+          throw new TypeError("Failed to fetch");
+        }
         if (rule.hold) {
           const givenUp = new Promise((_, fail) =>
             init.signal?.addEventListener("abort", () => fail(init.signal.reason)));
@@ -504,6 +509,21 @@ RSpec.describe "Two devices saving the same pen", type: :system do
       expect(export).to start_with("failed")
     end
 
+    # Unlisted pens all have the same product, so only the name tells them apart.
+    it "publishes nothing when an unlisted pen has been given another name" do
+      save_custom_pen
+      other_device_sets(name: "Something else")
+      theirs = stored
+      message = accept_alert do
+        click_button "Add dose reminders to calendar"
+        find("#ics-yes").click
+      end
+
+      expect(message).to include("changed on another device", "hasn’t made a calendar file")
+      expect(stored).to eq(theirs)
+      expect(export).to include("Something else") # having looked
+    end
+
     it "publishes nothing when another pen was opened before the file was built" do
       save_wegovy
       select "＋ Add a pen", from: "chip"
@@ -585,6 +605,18 @@ RSpec.describe "Two devices saving the same pen", type: :system do
       expect(stored["history"].length).to eq(1) # it had been, this time
     end
 
+    # The connection drops, the tab looks, and only then does the save arrive.
+    it "says it can't tell when the save may still be on its way" do
+      save_wegovy
+      control_saves(1 => { late: "dose" })
+      message = accept_alert { press_dose }
+      expect(message).to include("can’t tell whether that was saved")
+
+      release("dose")
+      wait_for_save(1)
+      expect(stored["history"].length).to eq(1)
+    end
+
     it "sees that a form was saved" do
       save_wegovy
       control_saves(1 => { lose: true })
@@ -634,6 +666,31 @@ RSpec.describe "Two devices saving the same pen", type: :system do
 
       expect(message).to include("5 clicks", "changed on another device")
       expect(find("#readout-big").text).to eq("5 clicks")
+    end
+
+    # Told to trust the dial, the person would record 74.
+    it "doesn't claim the dial shows a dose the pen can no longer be set to" do
+      select "Fiasp 100 U/mL (3 mL · 300 U)", from: "f-product"
+      save_pen(expiry: "2099-06")
+      fill_in "f-dose", with: "80"
+      find("#f-dose").native.send_keys(:tab)
+      other_device_sets(product("wegovy24"))
+      control_saves(2 => { fail: true })
+      message = accept_alert { press_dose }
+
+      expect(find("#readout-big").text).to eq("74 clicks")
+      expect(message).to include("your dose of 80 clicks", "can’t be set to 80 clicks")
+      expect(message).not_to include("still shows")
+    end
+
+    it "says so as well when the other device's doses leave too little" do
+      save_wegovy
+      fill_in "f-dose", with: "2.4"
+      find("#f-dose").native.send_keys(:tab)
+      other_device_sets(history: [ { id: "a", date: "2026-01-10", clicks: 260, units: 8.43 } ]) # 36 left
+      control_saves(2 => { fail: true })
+
+      expect(accept_alert { press_dose }).to include("can’t be set to 74 clicks")
     end
   end
 
@@ -746,6 +803,39 @@ RSpec.describe "Two devices saving the same pen", type: :system do
         expect(page).to have_css("#dose-card:not([hidden])", wait: 15)
         expect(second_pen["capUnits"]).to eq(20)
       end
+    end
+
+    # Cancel goes back to the dose screen while the save is still on its way.
+    it "redraws the dose screen when a cancelled form turns out to be saved" do
+      save_custom_pen # 8 clicks is 0.8 mg
+      control_saves(1 => { hold: "form" })
+      open_form
+      fill_in "f-cap-units", with: "20"
+      click_button "Save pen"
+      wait_until_sent(1)
+      click_button "Cancel"
+      expect(find("#readout-sub").text).to include("0.8 mg")
+      release("form")
+
+      expect(find("#readout-sub")).to have_text("1.6 mg", wait: 10)
+    end
+
+    it "starts the dial again when that save changed what a click delivers" do
+      save_custom_pen
+      click_button "clicks"
+      fill_in "f-dose", with: "30"
+      find("#f-dose").native.send_keys(:tab)
+      control_saves(1 => { hold: "form" })
+      open_form
+      fill_in "f-cap-units", with: "20"
+      click_button "Save pen"
+      wait_until_sent(1)
+      click_button "Cancel"
+      fill_in "f-dose", with: "30" # 3 mg, until the save lands
+      find("#f-dose").native.send_keys(:tab)
+      release("form")
+
+      expect(find("#readout-big")).to have_text("8 clicks", wait: 10)
     end
 
     it "doesn't leave a dose waiting behind a save that never ends" do

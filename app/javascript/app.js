@@ -221,8 +221,9 @@ function savePen(p, change, { archived } = {}) {
   return turn;
 }
 
-// Saves to a pen wait for each other, so one that never ends would hold up every
-// dose after it, unsent and with nothing on screen to say so.
+// For each request. Saves to a pen wait for each other, so one that never ends
+// would hold up every dose after it, unsent and with nothing on screen to say so.
+// One save can take three: the write, a second try, and a look at what is stored.
 const SAVE_TIMEOUT_MS = 30_000;
 
 async function saveNow(p, change, archived) {
@@ -264,8 +265,9 @@ async function saveNow(p, change, archived) {
       }
       const archiveStored = archived === undefined || archived === (p.archivedAt != null);
       if (archiveStored && same(change(p.data), p.data)) return;
-      // Not there. But a request that ran out of time may still be on its way.
-      e.unsure = e.name === "TimeoutError" || e.status === 504;
+      // Not there. But a request that ran out of time, or whose connection
+      // dropped (fetch rejects with a TypeError), may still be on its way.
+      e.unsure = e.name === "TimeoutError" || e instanceof TypeError || e.status === 504;
       throw e;
     }
   }
@@ -795,7 +797,7 @@ async function submitPenForm() {
     return;
   }
   let target = editingPen;
-  const session = formSession;
+  const session = formSession, before = target?.data;
   try {
     if (target) {
       const edit = {
@@ -823,7 +825,14 @@ async function submitPenForm() {
   }
   announce(t("status.pen_saved"));
   if (session !== formSession) {
-    buildSwitcher(); // its name or percentage may have changed
+    // They cancelled back to this pen's dose screen, which was drawn from the
+    // pen as it was. The dial was chosen against that too.
+    if (before && target === activePen && !$("dose-card").hidden) {
+      if (scaleDiffers(before, target.data)) seedDial();
+      refreshDoseScreen();
+    } else {
+      buildSwitcher(); // its name or percentage may have changed
+    }
     return;
   }
   activePen = target;
@@ -1644,7 +1653,10 @@ async function buildIcsForExport(now = new Date()) {
     // The amount was chosen against the pen on screen when this was pressed. If
     // a click now delivers something else, nobody has chosen one. savePen has
     // started the dial again, and they get to look at it first.
-    if (scaleDiffers(asPressed, d)) throw new ExportRefused("errors.export_changed_elsewhere");
+    // Unlisted pens all share one product, so there a new name can mean a new
+    // medicine at the same scale.
+    const renamed = d.productKey === "custom" && d.name !== asPressed.name;
+    if (renamed || scaleDiffers(asPressed, d)) throw new ExportRefused("errors.export_changed_elsewhere");
 
     const previousSlots = publishedSlots(d);
     // Nothing to schedule and nothing to withdraw. An empty pen that HAS
@@ -1854,8 +1866,12 @@ function wire() {
       // dose.
       if (activePen === target) ask(entry.clicks);
       refreshDoseScreen();
-      alert(whyNotSaved(e, scaleDiffers(before, target.data) ? "errors.save_dose_pen_changed" : "errors.save_dose",
-        { dose: clicks(entry.clicks) }));
+      // Unless it can't be: the pen may now have a lower dial limit, or less in
+      // it. Then the dial shows some other dose, and must not be recommended.
+      const outOfReach = activePen === target && doseClicks !== entry.clicks;
+      const key = outOfReach ? "errors.save_dose_out_of_reach"
+        : scaleDiffers(before, target.data) ? "errors.save_dose_pen_changed" : "errors.save_dose";
+      alert(whyNotSaved(e, key, { dose: clicks(entry.clicks) }));
       return;
     }
     // Captured BEFORE the re-dial below, which moves doseClicks on to the next

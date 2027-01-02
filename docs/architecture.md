@@ -102,9 +102,11 @@ What follows from that, and looks odd without it:
   Built before or after, it could describe a pen that lost the race.
   If the other device changed what a click delivers, the dial starts again and
   nothing is exported: nobody has chosen that amount yet.
-- **Saves to one pen take turns, and give up after 30 seconds.** Two in flight
-  from the same tab would each be built without the other, and one that stalled
-  would hold up the doses behind it.
+- **Saves to one pen take turns, and each request gives up after 30 seconds.**
+  Two in flight from the same tab would each be built without the other, and one
+  that stalled would hold up the doses behind it. A save can take three requests
+  (the write, a second try, a look at what is stored), so about 90 seconds at
+  worst.
 - **A lost answer is not a failed save.** The connection can drop after the
   server acted. So when a save ends without an answer the tab looks at the
   stored pen: if applying the change again makes no difference, it was saved. If
