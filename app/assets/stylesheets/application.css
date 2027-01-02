@@ -173,6 +173,8 @@ footer.attribution a{color:var(--ink-soft)}
 footer.attribution a:hover,footer.attribution a:focus-visible{color:var(--brand)}
 code{font-family:ui-monospace,monospace;font-size:13px;background:#f2f4f7;border-radius:6px;padding:2px 6px;
      overflow-wrap:anywhere}
+/* above the cards, so the gap goes below it */
+#unreadable-pens{margin:0 0 14px}
 /* recovery kit ceremony */
 .kit-warning{background:var(--amber-bg);color:var(--amber-ink);border:1px solid var(--amber-line);
              border-radius:10px;padding:10px 12px}

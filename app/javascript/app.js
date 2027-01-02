@@ -38,6 +38,7 @@ let accountId = null;
 let products = [];       // reference data from /api/products
 let pens = [];           // [{id, data, updatedAt}] — data is the decrypted blob
 let activePen = null;    // element of pens
+let unreadablePens = 0;  // stored pens this session could not open (loadPens)
 let editingPen = null;   // pen being edited in setup, null = creating new
 let askedClicks = 8;     // the dose chosen, by the person or for them, in clicks
 let doseClicks = 8;      // what the dial shows: that, held to what the pen can give
@@ -83,9 +84,18 @@ const unitsPerClick = () => pen().capUnits / pen().totalClicks;
 // Trim trailing zeros, but only after the decimal point: "10.00" -> "10",
 // "1.70" -> "1.7", "0.26" -> "0.26". The original single-zero strip left
 // whole numbers reading "10.0".
-const fmtUnits = (v, decimals) => decimals
-  ? (Math.round(v * 100) / 100).toFixed(2).replace(/\.?0+$/, "")
-  : Math.round(v).toString();
+//
+// A real amount never reads as zero: on a pen with very little in each click,
+// one that rounds away keeps its first two significant digits instead (#9).
+// Fixed locale, because the dose input is given this string as its value.
+const fmtUnits = (v, decimals) => {
+  const shown = decimals
+    ? (Math.round(v * 100) / 100).toFixed(2).replace(/\.?0+$/, "")
+    : Math.round(v).toString();
+  return v > 0 && Number(shown) === 0
+    ? v.toLocaleString("en-US", { maximumSignificantDigits: 2, useGrouping: false })
+    : shown;
+};
 const fmtU = v => fmtUnits(v, pen().decimals);
 const clicksFor = u => clicksForPen(u, pen());
 const unitsForClicks = c => c * unitsPerClick();
@@ -113,6 +123,9 @@ function show(id) {
   const inApp = id === "app-screen" || id === "account-screen";
   $("chip").hidden = !inApp;
   $("account-btn").hidden = !inApp;
+  // On every screen that lists or counts pens, the account panel's archived
+  // list included.
+  $("unreadable-pens").hidden = !inApp || !unreadablePens;
 }
 function showError(elId, err) {
   const el = $(elId);
@@ -277,15 +290,35 @@ async function persistPen(p, opts = {}) {
   }
 }
 
+// Whether a decrypted blob has what the dose screen can't be drawn without.
+// Without it the app opened on a blank card or on "NaN clicks left", however
+// cleanly the blob decrypted. Every version so far has written all of these.
+const isPen = data => Array.isArray(data?.history) && Array.isArray(data.common) &&
+  data.history.every(entry => typeof entry?.date === "string" && Number.isFinite(entry.clicks));
+
 async function loadPens() {
   const rows = await api("/api/pens");
   pens = [];
+  unreadablePens = 0;
+  // A form left open at sign-out still points at its pen. If that pen can't be
+  // opened this time, saving or trashing from the form would reach it anyway.
+  editingPen = null;
   // Retention is applied server-side by PenPurgeJob — nothing to prune here.
   for (const row of rows) {
-    const p = { data: await decryptPayload(dek, row.blob) };
-    adoptRow(p, row);
-    pens.push(p);
+    try {
+      const p = { data: await decryptPayload(dek, row.blob) };
+      if (!isPen(p.data)) throw new Error("decrypted, but not a pen");
+      adoptRow(p, row);
+      pens.push(p);
+    } catch (e) {
+      // One damaged pen must not lock someone out of the rest (#9). It is left
+      // out of `pens`, so nothing here can write over it, and counted, so the
+      // screen can say that what it shows is incomplete.
+      console.error(`pen ${row.id} could not be opened`, e);
+      unreadablePens++;
+    }
   }
+  if (unreadablePens) $("unreadable-pens-text").textContent = t("unreadable_pens", { count: unreadablePens });
   activePen = pens.find(p => !p.archivedAt) || pens[0] || null;
 }
 
@@ -1594,6 +1627,14 @@ async function buildIcsForExport(now = new Date()) {
 }
 
 async function downloadIcs() {
+  // A plan's step is found by counting doses on every pen that carried it. With
+  // one of those possibly missing the count may be short, and a calendar would
+  // go on naming the wrong amount long after the notice on screen was read. An
+  // empty pen schedules nothing, so it can still withdraw what it published.
+  if (unreadablePens && activePlan() && hasDosesToSchedule()) {
+    alert(t("errors.plan_uncounted"));
+    return;
+  }
   const ics = await buildIcsForExport();
   // Show what the file was made from. Saving it may have brought in another
   // device's doses, and a guessed time moves with the clock.

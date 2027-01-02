@@ -6,6 +6,12 @@
     <button class="iconbtn account-btn" id="account-btn" aria-label="<%= t('ui.header.account') %>" hidden>☰</button>
   </header>
 
+  <%# Above every signed-in screen: it is as true of the archived list as of the
+      dose card. Shown and hidden by show() in app.js. %>
+  <div id="unreadable-pens" class="warn amber" role="alert" hidden>
+    <span aria-hidden="true">⚠️</span><span id="unreadable-pens-text"></span>
+  </div>
+
   <%# ============ LANDING (signed out) ============ %>
   <section id="landing-screen" hidden>
     <div class="card">
