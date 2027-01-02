@@ -1868,10 +1868,19 @@ function wire() {
       refreshDoseScreen();
       // Unless it can't be: the pen may now have a lower dial limit, or less in
       // it. Then the dial shows some other dose, and must not be recommended.
-      const outOfReach = activePen === target && doseClicks !== entry.clicks;
-      const key = outOfReach ? "errors.save_dose_out_of_reach"
-        : scaleDiffers(before, target.data) ? "errors.save_dose_pen_changed" : "errors.save_dose";
-      alert(whyNotSaved(e, key, { dose: clicks(entry.clicks) }));
+      // And if another pen has been opened since, trying again from here would
+      // put the dose on that one.
+      const key = activePen !== target ? "errors.save_dose_other_pen"
+        : doseClicks !== entry.clicks ? "errors.save_dose_out_of_reach"
+          : scaleDiffers(before, target.data) ? "errors.save_dose_pen_changed" : "errors.save_dose";
+      alert(whyNotSaved(e, key, { dose: clicks(entry.clicks), pen: penLabel(target) }));
+      return;
+    }
+    // Another pen was opened while this was being saved. Its dial is its own,
+    // and the count that goes with this dose is still this pen's.
+    if (activePen !== target) {
+      refreshDoseScreen();
+      announce(t("status.dose_recorded", { count: entry.clicks, remaining: remainingClicksOf(target.data) }));
       return;
     }
     // Captured BEFORE the re-dial below, which moves doseClicks on to the next

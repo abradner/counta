@@ -453,6 +453,9 @@ en:
         counta couldn’t save your dose of %{dose}, so it hasn’t been recorded.
         This pen was changed on another device and can’t be set to %{dose} any
         more. Check the pen’s data before you record it.
+      save_dose_other_pen: >-
+        counta couldn’t save your dose of %{dose} on %{pen}, so it hasn’t been
+        recorded. Open that pen again before you record it.
       dose_pen_changed: >-
         Your dose of %{dose} is recorded. This pen was changed on another device,
         so a click may now mean a different amount. Check the dial before your

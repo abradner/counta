@@ -683,6 +683,23 @@ RSpec.describe "Two devices saving the same pen", type: :system do
       expect(message).not_to include("still shows")
     end
 
+    # "Please try again" would put the dose on the pen that is open now.
+    it "names the pen when another one has been opened since" do
+      save_wegovy
+      select "＋ Add a pen", from: "chip"
+      select "Fiasp 100 U/mL (3 mL · 300 U)", from: "f-product"
+      save_pen(expiry: "2099-06")
+      find("#chip").find(:option, text: /Wegovy/).select_option
+      control_saves(1 => { hold: "dose", fail: true })
+      press_dose
+      find("#chip").find(:option, text: /Fiasp/).select_option
+      message = accept_alert { release("dose") }
+
+      expect(message).to include("your dose of 8 clicks", "Wegovy", "hasn’t been recorded", "Open that pen")
+      expect(message).not_to include("dial")
+      expect(find("#readout-sub").text).to eq("counter will show 2") # the Fiasp, untouched
+    end
+
     it "says so as well when the other device's doses leave too little" do
       save_wegovy
       fill_in "f-dose", with: "2.4"
@@ -747,6 +764,23 @@ RSpec.describe "Two devices saving the same pen", type: :system do
 
       expect(stored["plan"]).to include("label" => "Theirs")
       expect(stored["batch"]).to eq("MINE02")
+    end
+
+    # A screen reader user has only the announcement to go by.
+    it "announces a dose with its own pen's count when another pen is open by then" do
+      save_wegovy
+      select "＋ Add a pen", from: "chip"
+      select "Fiasp 100 U/mL (3 mL · 300 U)", from: "f-product"
+      save_pen(expiry: "2099-06")
+      find("#chip").find(:option, text: /Wegovy/).select_option
+      control_saves(1 => { hold: "dose" })
+      press_dose
+      find("#chip").find(:option, text: /Fiasp/).select_option
+      release("dose")
+
+      expect(find("#sr-live", visible: :all)).to have_text("Dose recorded: 8 clicks. 288 clicks remain.", wait: 10)
+      expect(find("#chip")).to have_css("option", text: /Wegovy.*97%/)
+      expect(find("#readout-sub").text).to eq("counter will show 2")
     end
 
     it "saves the form once however often the button is pressed" do
