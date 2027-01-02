@@ -122,6 +122,10 @@ export function install(ctx) {
     // dose screen shows — "doses left at this step" once a plan exists.
     plan: () => ctx.pen()?.plan ?? null,
 
+    // The active pen exactly as this tab holds it, which is what its next save
+    // is built from. stored() in a spec reads the server's copy instead.
+    penData: () => JSON.parse(JSON.stringify(ctx.pen() ?? null)),
+
     // Appends a dose to a SPECIFIC pen row, as another device would. The
     // single-pen appendDose above always targets the first row, which can't
     // express "a dose on the insulin pen must not advance the Wegovy ladder".

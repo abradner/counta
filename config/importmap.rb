@@ -9,6 +9,7 @@ pin "passkeys"
 pin "ics"
 pin "dosing_time"
 pin "plan"
+pin "pen_merge"
 pin "i18n"
 pin "wordlist"
 

@@ -621,6 +621,18 @@ test lives** (if one exists).
     plan, not the ladder this tab had cached" drives a real 409 through `writeRow` and asserts on
     the dose amount).
 
+13. Logging a dose on one device undid a batch number or cadence just corrected on another (#48)
+    → the 409 merge started from this tab's copy and listed the fields to take from the winner, so
+    every field nobody had listed was overwritten with an old value, and each new blob field was
+    born with the bug → **write a save as a change to apply, not a finished copy to send**, so it
+    can be applied again to whatever is stored. `savePen` takes a function for this reason. Derive
+    everything the save depends on inside that function (§9.12), and don't combine two devices'
+    edits to fields that only mean something together: refuse, and say so. The first fix here kept
+    the finished copy and merged into it field by field. An independent reader reproduced twelve
+    faults in it, three of which lost an edit or put one medicine's dose plan on another's pen;
+    its author's own review and mutation tests had found none of them →
+    `spec/system/conflict_fields_spec.rb`.
+
 ## 10. Maintaining This Document
 
 Meta-rules for editing this file — they exist because each was violated somewhere first:

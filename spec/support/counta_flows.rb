@@ -23,14 +23,18 @@ module CountaFlows
   # so its value is set directly; the app still reads it through its own path.
   def save_pen(batch: "LP1234", expiry: "2027-06")
     fill_in "f-batch", with: batch
+    set_expiry(expiry)
+    click_button "Save pen"
+    expect(page).to have_css("#dose-card:not([hidden])", wait: 15)
+  end
+
+  def set_expiry(expiry)
     page.execute_script(
       "document.getElementById('f-expiry').value = arguments[0];" \
       "document.getElementById('f-expiry').dispatchEvent(new Event('change', { bubbles: true }))",
       expiry
     )
     expect(page.evaluate_script("document.getElementById('f-expiry').value")).to eq(expiry)
-    click_button "Save pen"
-    expect(page).to have_css("#dose-card:not([hidden])", wait: 15)
   end
 
   # Setting a custom capacity on a listed product, so a spec can give two pens
@@ -41,10 +45,16 @@ module CountaFlows
     fill_in "f-cap-units", with: units
   end
 
+  # Waits for this dose, by its announcement. A history row is there from the
+  # first one, so waiting for that let a spec read the screen before the second
+  # dose had been saved.
   def log_dose
+    announced = -> { find("#sr-live", visible: :all).text(:all) }
+    before = announced.call
     click_button "Dose now"
     within("#confirm-dlg") { click_button "Yes, I dosed" }
-    expect(page).to have_css("#history li strong", wait: 10)
+    Timeout.timeout(15) { sleep 0.05 until announced.call.start_with?("Dose recorded") && announced.call != before }
+    expect(page).to have_css("#history li strong")
   end
 
   # window.countaTest is installed by a dynamic import (test_hooks.js) that

@@ -78,7 +78,7 @@ Two consequences follow, and both are load-bearing:
 - **A write carries the whole dose log**, so a stale client would overwrite all
   of it. Writes state the version they were based on; the server rejects a
   superseded write with 409 and returns the winning row, and the client merges
-  the two histories before retrying once. The compare and the write happen
+  the two histories, applies its change again to that row, and retries once. The compare and the write happen
   under `SELECT … FOR UPDATE`, because checking and then writing leaves a
   window where two clients both pass the check.
 
@@ -87,6 +87,39 @@ otherwise indistinguishable from the same dose seen twice. Entries predating
 ids fall back to a content signature, and the merge is a multiset — for each
 key it keeps whichever side has more occurrences — so a genuine repeat isn't
 deleted as a duplicate.
+
+**A save is a change, not a finished pen (#48).** `savePen` takes a function from
+the stored pen to the next one. If another device saved first, the same function
+runs again on their pen. It used to take this tab's finished copy and a list of
+fields to adopt from theirs, so any field nobody had listed went back to this
+tab's old value: logging a dose could undo a batch number, cadence or capacity
+corrected a moment earlier elsewhere. Now the field nobody thought of is the
+other device's by default, and a failed save has nothing to roll back.
+
+What follows from that, and looks odd without it:
+
+- **The calendar file is built inside the save**, from the pen that save stores.
+  Built before or after, it could describe a pen that lost the race.
+  If the other device changed what a click delivers, the dial starts again and
+  nothing is exported: nobody has chosen that amount yet.
+- **Saves to one pen take turns, and each request gives up after 30 seconds.**
+  Two in flight from the same tab would each be built without the other, and one
+  that stalled would hold up the doses behind it. A save can take three requests
+  (the write, a second try, a look at what is stored), so about 90 seconds at
+  worst.
+- **A lost answer is not a failed save.** The connection can drop after the
+  server acted. So when a save ends without an answer the tab looks at the
+  stored pen: if applying the change again makes no difference, it was saved. If
+  it can't look either, it says it can't tell. An earlier version remembered the
+  failed dose and matched the next one against it, which was a guess, and each
+  rule for guessing better lost or doubled some other dose.
+- **The settings form compares itself with how it read when it was opened** and
+  writes only what differs (`app/javascript/pen_merge.js`). If both devices
+  changed what the pen is or how it doses, the save is refused and the person is
+  told: one device's capacity with the other's click count is a dose nobody
+  entered. If both changed the batch number or expiry, the later save wins.
+- **A tab loaded before this shipped still merges the old way** until it is
+  reloaded. Nothing on the server can tell the two apart.
 
 ## Decision 3 — Clicks are canonical; units are derived display
 

@@ -19,7 +19,7 @@ function adoptCsrfToken(payload) {
   return payload;
 }
 
-export async function api(path, { method = "GET", body } = {}) {
+export async function api(path, { method = "GET", body, timeoutMs } = {}) {
   const headers = { "Accept": "application/json" };
   if (body !== undefined) headers["Content-Type"] = "application/json";
   const csrf = document.querySelector('meta[name="csrf-token"]');
@@ -29,7 +29,9 @@ export async function api(path, { method = "GET", body } = {}) {
     method,
     headers,
     credentials: "same-origin",
-    body: body === undefined ? undefined : JSON.stringify(body)
+    body: body === undefined ? undefined : JSON.stringify(body),
+    // Giving up says nothing about whether the server acted on it.
+    signal: timeoutMs === undefined ? undefined : AbortSignal.timeout(timeoutMs)
   });
   if (!res.ok) {
     let parsed = null;
