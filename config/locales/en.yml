@@ -351,10 +351,9 @@ en:
     stats:
       units_left: "%{unit} left"
       units_left_ml: "%{unit} left · %{ml} mL"
-      doses_left: doses left
-      # A pen following a plan reports doses left AT THE CURRENT STEP, and the
-      # label names the amount so the number can't be read as a total.
-      doses_left_at_step: "doses at %{units} %{unit}"
+      # Names the amount, so the number can't be read as a total: on a planned
+      # pen it is the current step's amount, otherwise whatever is dialled.
+      doses_left_at_amount: "doses at %{units} %{unit}"
       clicks_left: clicks left
 
     warnings:

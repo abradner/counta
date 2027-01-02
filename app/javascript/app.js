@@ -39,7 +39,8 @@ let products = [];       // reference data from /api/products
 let pens = [];           // [{id, data, updatedAt}] — data is the decrypted blob
 let activePen = null;    // element of pens
 let editingPen = null;   // pen being edited in setup, null = creating new
-let doseClicks = 8;      // canonical dose selection, in clicks
+let askedClicks = 8;     // the dose chosen, by the person or for them, in clicks
+let doseClicks = 8;      // what the dial shows: that, held to what the pen can give
 let entryUnit = "units"; // 'units' | 'clicks'
 
 const pen = () => activePen?.data;
@@ -67,10 +68,13 @@ const planStep = () => nextDoseStep(activePlan(), pens);
 //                        this pen". Plan shaped, stops at the step boundary,
 //                        and feeds exactly one thing: the doses tile.
 //
-// doseClicks is already clamped to the dial and to what's left (clampDose), so
-// it is by construction a size this pen can deliver — which is what makes
-// remainingDoses honest even when the plan asks for something it can't.
-const remainingDoses = () => (doseClicks > 0 ? Math.floor(remainingClicks() / doseClicks) : 0);
+// Both divide by the dose that was ASKED for, within the dial's reach. The dial
+// itself is also held to what is left in the pen, and dividing by that would
+// call any remainder one full dose, however little of a dose it is. The dial's
+// reach does count: a plan asking for more than the pen can dial must not make
+// a full pen report that it has nothing left.
+const wantedClicks = () => Math.max(1, Math.min(askedClicks, pen().maxDialClicks ?? Infinity));
+const remainingDoses = () => Math.floor(remainingClicks() / wantedClicks());
 const planDosesLeft = () => {
   const p = activePlan();
   return p ? dosesLeftAtStep(p, pens, { clicksFor, remainingClicks: remainingClicks() }) : null;
@@ -855,7 +859,6 @@ function renderArchivedNote(p) {
 }
 
 function enterDoseMode() {
-  const d = pen();
   $("setup-card").hidden = true;
   $("dose-card").hidden = false;
   buildSwitcher();
@@ -874,12 +877,42 @@ function enterDoseMode() {
     renderArchivedNote(activePen);
     paintPen();
   } else {
-    doseClicks = d.common.length ? clicksFor(d.common[0]) : Math.min(8, d.totalClicks);
-    syncDialToPlan();
+    seedDial();
     $("f-date").value = todayISO();
     buildChips();
     renderDose();
   }
+}
+
+// The most recent dose on THIS pen. Another pen's dose says nothing about what
+// this one is set up to deliver, so it is not consulted.
+const lastDoseOf = d => byDate(d.history ?? []).at(-1);
+
+// Whether a logged dose's clicks still mean the amount it was logged as. 40
+// clicks on a pen entered as Fiasp is 40 U. Correct that pen to a Tresiba U200
+// and the same 40 clicks is 80 U, which nobody took. Nothing says whether the
+// clicks or the amount was right, so such a dose isn't offered again. A small
+// correction to the pen's total clicks changes the amount by a percent or two,
+// and is still the same dose.
+const stillMeansTheSame = entry =>
+  Math.abs(unitsForClicks(entry.clicks) / entry.units - 1) <= 0.05;
+
+// Chooses a dose. What the dial then shows is clampDose's business.
+const ask = count => { askedClicks = count; };
+
+// What the dial says when a pen is opened. "Doses left", the running-low
+// warnings and the calendar export all follow from it, so this is where those
+// numbers start. Opening on the smallest common dose told someone on 2.4 mg
+// that they had 37 doses left when they had four (#39).
+//
+// The plan says while it has something left to say, and after that the last
+// dose does. The smallest chip is only a place to start when there is neither.
+function seedDial() {
+  const d = pen(), step = planStep(), last = lastDoseOf(d);
+  if (step && !step.complete) ask(clicksFor(step.step.units));
+  else if (last && stillMeansTheSame(last)) ask(last.clicks);
+  else if (step) ask(clicksFor(step.step.units));
+  else ask(d.common.length ? clicksFor(d.common[0]) : Math.min(8, d.totalClicks));
 }
 
 // A pen with a plan shows the plan's next dose already dialled — the feature
@@ -889,7 +922,7 @@ function enterDoseMode() {
 // one, which is the blast radius docs/architecture.md decision 3 describes.
 function syncDialToPlan() {
   const step = planStep();
-  if (step) doseClicks = clicksFor(step.step.units);
+  if (step && !step.complete) ask(clicksFor(step.step.units));
 }
 
 async function setArchived(flag) {
@@ -968,7 +1001,7 @@ function buildChips() {
   pen().common.forEach(u => {
     const b = document.createElement("button");
     b.textContent = fmtU(u) + " " + pen().unit;
-    b.addEventListener("click", () => { doseClicks = clicksFor(u); renderDose(); });
+    b.addEventListener("click", () => { ask(clicksFor(u)); renderDose(); });
     box.append(b);
   });
 }
@@ -979,9 +1012,7 @@ function buildChips() {
 // the prototype fell back to the full dial max here, which let a user record a
 // dose the pen could not have delivered.
 function clampDose() {
-  const dialMax = pen().maxDialClicks ?? Infinity;
-  const max = Math.max(1, Math.min(dialMax, remainingClicks() || dialMax));
-  doseClicks = Math.max(1, Math.min(doseClicks, max));
+  doseClicks = Math.min(wantedClicks(), remainingClicks() || Infinity);
 }
 
 function renderDose() {
@@ -1151,9 +1182,10 @@ function renderForecast(plan, step) {
   // wording it so it reads as a schedule the user never set up (#37). Taken
   // from THIS pen's history — a dose on a pen that has since been archived
   // says nothing about what this one is dialled to deliver.
-  const previous = byDate(pen().history ?? []).at(-1);
-  $("forecast-amount").hidden = !previous;
-  if (!previous) return;
+  const previous = lastDoseOf(pen());
+  const repeatable = previous && stillMeansTheSame(previous);
+  $("forecast-amount").hidden = !repeatable;
+  if (!repeatable) return;
   $("forecast-amount").textContent = t("forecast.amount_last", {
     clicks: clicks(previous.clicks), units: fmtU(unitsForClicks(previous.clicks)), unit: d.unit
   });
@@ -1238,17 +1270,21 @@ function renderStatsWarnings(step) {
   // instead was wrong twice over: an undeliverable step (more clicks than the
   // dial or the pen has left) made a brand-new pen report "this is the last
   // full dose", and a step rounding to zero clicks made it report "not enough
-  // left for a full dose". doseClicks is clamped to something this pen can
-  // deliver, so it never lies that way.
+  // left for a full dose". wantedClicks stays within the dial's reach, so it
+  // never lies that way.
   const dp = remainingDoses();
   // `rd` is the plan's own number and reaches exactly one place: the tile.
-  const rd = step ? planDosesLeft() : dp;
+  // A finished plan has no number left, so the tile goes back to the pen's.
+  const planned = step && !step.complete;
+  const rd = planned ? planDosesLeft() : dp;
   const ml = d.capMl ? ` · ${(d.capMl * rc / d.totalClicks).toFixed(2)} mL` : "";
   $("stats").innerHTML =
     `<div class="stat"><div class="v">${esc(fmtU(ru))}</div><div class="k">${esc(unitsLeftLabel(d, rc))}</div></div>` +
-    `<div class="stat"><div class="v">${rd}</div><div class="k">${esc(step
-      ? t("stats.doses_left_at_step", { units: fmtU(step.step.units), unit: d.unit })
-      : t("stats.doses_left"))}</div></div>` +
+    // The label always names the amount. The count is only true at one size,
+    // and on a pen with no doses yet that size is a guess (#39).
+    `<div class="stat"><div class="v">${rd}</div><div class="k">${esc(t("stats.doses_left_at_amount", {
+      units: fmtU(planned ? step.step.units : unitsForClicks(wantedClicks())), unit: d.unit
+    }))}</div></div>` +
     `<div class="stat"><div class="v">${rc}</div><div class="k">${esc(t("stats.clicks_left"))}</div></div>`;
   const w = [];
   const today = startOfToday();
@@ -1260,7 +1296,10 @@ function renderStatsWarnings(step) {
       const runout = new Date(today);
       runout.setDate(runout.getDate() + Math.ceil(dp * d.freqDays));
       if (runout > expEnd) {
-        const dosesByExp = Math.floor((expEnd - today) / (864e5 * d.freqDays));
+        // Calendar days, never elapsed milliseconds: a span the clocks go
+        // forward in is an hour short of whole days, and the floor then drops
+        // a dose that fits (#40, AGENTS.md §9.6).
+        const dosesByExp = Math.floor(daysBetween(todayISO(), isoDate(expEnd)) / d.freqDays);
         w.push([ "amber", t("warnings.expiring_soon", {
           count: dosesByExp,
           frequency: t("frequency.days", { count: d.freqDays }),
@@ -1482,6 +1521,15 @@ function icsSeries(d, segments, previousSlots) {
 // see the loop below.
 const seriesInputs = d => JSON.stringify([ d.plan, d.history, d.totalClicks ]);
 
+// The doses the plan still has for this pen, step by step, or none without one.
+const planSegments = plan => (plan ? penDoseSegments(plan, pens, {
+  clicksFor, remainingClicks: remainingClicks(), maxDialClicks: pen().maxDialClicks
+}) : []);
+// Whether an export would schedule anything. The plan's doses are asked about
+// first because they don't depend on the dial, which may be sitting on an
+// amount this pen no longer holds.
+const hasDosesToSchedule = () => planSegments(activePlan()).length > 0 || remainingDoses() > 0;
+
 async function buildIcsForExport(now = new Date()) {
   const d = pen();
   // What the last export left live in the user's calendar, and so the only
@@ -1492,7 +1540,7 @@ async function buildIcsForExport(now = new Date()) {
   const previousSlots = d.calendarSlots ?? ((d.calendarSequence || 0) > 0 ? [ "dose" ] : []);
   // Nothing to schedule and nothing to withdraw. An empty pen that HAS
   // published reminders falls through, so it can cancel them.
-  if (remainingDoses() < 1 && !previousSlots.length) return null;
+  if (!hasDosesToSchedule() && !previousSlots.length) return null;
 
   const snapshotUid = d.calendarUid, snapshotSequence = d.calendarSequence;
   const snapshotSlots = d.calendarSlots;
@@ -1508,11 +1556,7 @@ async function buildIcsForExport(now = new Date()) {
   for (let attempt = 0; ; attempt++) {
     const before = seriesInputs(d);
     const plan = activePlan();
-    const segments = plan
-      ? penDoseSegments(plan, pens, {
-        clicksFor, remainingClicks: remainingClicks(), maxDialClicks: d.maxDialClicks
-      })
-      : [];
+    const segments = planSegments(plan);
 
     if (!d.calendarUid) d.calendarUid = crypto.randomUUID();
     d.calendarSequence = (d.calendarSequence || 0) + 1;
@@ -1681,11 +1725,11 @@ function wire() {
   // dose entry
   $("seg-units").addEventListener("click", () => { entryUnit = "units"; renderDose(); $("f-dose").focus(); });
   $("seg-clicks").addEventListener("click", () => { entryUnit = "clicks"; renderDose(); $("f-dose").focus(); });
-  $("minus").addEventListener("click", () => { doseClicks--; renderDose(); });
-  $("plus").addEventListener("click", () => { doseClicks++; renderDose(); });
+  $("minus").addEventListener("click", () => { ask(doseClicks - 1); renderDose(); });
+  $("plus").addEventListener("click", () => { ask(doseClicks + 1); renderDose(); });
   $("f-dose").addEventListener("change", e => {
     const v = parseFloat(e.target.value) || 0;
-    doseClicks = entryUnit === "clicks" ? Math.round(v) : clicksFor(v);
+    ask(entryUnit === "clicks" ? Math.round(v) : clicksFor(v));
     renderDose();
   });
   $("dose-now").addEventListener("click", () => {
